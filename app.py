@@ -31,7 +31,8 @@ RULER = 22
 LANE = 52
 KEY_W = 40
 VEL_H = 72
-CFG_PATH = os.path.join(os.path.expanduser("~"), ".calmcomposer.json")
+CFG_PATH = os.path.join(os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__)),
+                        "calmcomposer_library.txt")   # saved next to the program, not in your user profile
 CHORD_H = 34
 TL_H = 30
 TL_COLORS = {"Intro": "#5b6b8c", "A": "#8ab4f8", "A2": "#6f9be0",
