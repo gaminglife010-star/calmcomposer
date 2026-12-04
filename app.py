@@ -4,7 +4,10 @@ piano + nature and relaxing lofi.
 7 tracks, sections A-F, clickable chords, live preview (Windows built-in
 synth) and MIDI export for your DAW.
 """
+import json
+import os
 import random
+import re
 import sys
 import threading
 import time
@@ -25,9 +28,10 @@ COLORS = ["#8ab4f8", "#f4a8c0", "#9ece6a", "#bb9af7", "#7dcfff", "#e0af68", "#f7
 DIM = "#4a5068"
 
 RULER = 22
-LANE = 56
+LANE = 52
 KEY_W = 40
-VEL_H = 96
+VEL_H = 72
+CFG_PATH = os.path.join(os.path.expanduser("~"), ".calmcomposer.json")
 CHORD_H = 34
 TL_H = 30
 TL_COLORS = {"Intro": "#5b6b8c", "A": "#8ab4f8", "A2": "#6f9be0",
@@ -80,7 +84,7 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title("CalmComposer")
-        root.geometry("1280x940")
+        root.geometry("1400x1060")
         root.minsize(1100, 780)
         root.configure(bg=BG)
 
@@ -289,6 +293,7 @@ class App:
         self.prog_entry.bind("<Return>", lambda e: self.apply_progression())
         ttk.Button(prow, text="Apply chords", command=self.apply_progression).pack(side="left", padx=6)
         ttk.Button(prow, text="Import MIDI chords", command=self.import_midi).pack(side="left")
+        ttk.Button(prow, text="MIDI Library...", command=self.open_library).pack(side="left", padx=6)
 
         ttk.Button(btns, text="GO", style="Go.TButton", command=self.go, width=14).pack(fill="x")
         ttk.Button(btns, text="Gen Chords", command=self.gen_chords).pack(fill="x", pady=(6, 0))
@@ -311,11 +316,15 @@ class App:
         right = tk.Frame(mid, bg=BG)
         right.pack(side="left", fill="both", expand=True)
         self.canvas = tk.Canvas(right, bg=BG, highlightthickness=0,
-                                height=RULER + engine.NUM_TRACKS * LANE + CHORD_H)
-        self.canvas.pack(side="top", fill="both", expand=True)
+                                height=RULER + engine.NUM_TRACKS * LANE + CHORD_H + 58)
+        self.canvas.pack(side="top", fill="x")
         self.canvas.bind("<Configure>", lambda e: self.redraw())
         self.canvas.bind("<Button-1>", self.on_click)
+        self.root.after(200, lambda: self.roll.bind("<Configure>", lambda e: self.redraw_roll()))
 
+        self.roll = tk.Canvas(right, bg=BG, highlightthickness=0, height=200)
+        self.roll.pack(side="top", fill="both", expand=True)
+        self.roll.bind("<Button-1>", self.roll_click)
         vbar = tk.Frame(right, bg=PANEL)
         vbar.pack(side="top", fill="x")
         self.vel_title = tk.Label(vbar, text="Velocity", bg=PANEL, fg=FG, font=("Segoe UI", 9, "bold"))
@@ -343,7 +352,7 @@ class App:
         row.pack(fill="x")
         row.pack_propagate(False)
         line1 = tk.Frame(row, bg=PANEL)
-        line1.pack(fill="x", padx=6, pady=(5, 0))
+        line1.pack(fill="x", padx=6, pady=(2, 0))
         nb = tk.Label(line1, text=str(i + 1), bg=COLORS[i], fg="#10131c", width=2,
                       font=("Segoe UI", 9, "bold"), cursor="hand2")
         nb.pack(side="left", padx=(0, 4))
@@ -360,7 +369,7 @@ class App:
         ttk.Button(line1, text="New", width=4, style="Small.TButton",
                    command=lambda i=i: self.regen_one(i)).pack(side="left", padx=(4, 0))
         line2 = tk.Frame(row, bg=PANEL)
-        line2.pack(fill="x", padx=6, pady=(3, 0))
+        line2.pack(fill="x", padx=6, pady=(1, 0))
         tk.Label(line2, text="Octave", bg=PANEL, fg=MUTED).pack(side="left", padx=(24, 4))
         sb = ttk.Spinbox(line2, from_=-2, to=7, textvariable=v["oct"], width=3,
                          command=lambda i=i: self.on_oct(i))
@@ -626,6 +635,7 @@ class App:
         c.itemconfigure("ph", state="hidden")
         c.itemconfigure("tph", state="hidden")
         self.vcanvas.itemconfigure("vph", state="hidden")
+        self.roll.itemconfigure("rph", state="hidden")
         if self.is_playing() and self.play_ranges:
             total = self.play_ranges[-1][1]
             pos = (time.perf_counter() - self.t0) % total
@@ -647,6 +657,10 @@ class App:
                         c.itemconfigure("ph", state="normal")
                         self.vcanvas.coords("vph", x, 0, x, VEL_H)
                         self.vcanvas.itemconfigure("vph", state="normal")
+                        rw = self.roll.winfo_width()
+                        rx = KEY_W + 24 + (pos - a_) / (b_ - a_) * (rw - KEY_W - 24)
+                        self.roll.coords("rph", rx, 0, rx, self.roll.winfo_height())
+                        self.roll.itemconfigure("rph", state="normal")
                         break
         self.root.after(30, self.tick)
 
@@ -825,6 +839,101 @@ class App:
         if self.root.focus_get() is not self.prog_entry:
             self.prog_text.set("  ".join(engine.chord_label(st, ch) for ch in sec.chords))
         self.redraw_vel()
+        self.redraw_roll()
+
+    # ---- big piano roll of the selected track ---------------------------------------
+    def roll_range(self, i, sec):
+        lo, hi = self.lane_range(i, sec)
+        while hi - lo < 23:
+            lo -= 1
+            hi += 1
+        return lo, hi
+
+    def redraw_roll(self):
+        c = self.roll
+        c.delete("all")
+        w, h = c.winfo_width(), c.winfo_height()
+        sec = self.current()
+        if w < 60 or sec is None:
+            return
+        i = self.sel
+        cfg = self.tracks[i]
+        color = COLORS[i] if self.audible(i) else DIM
+        total = sec.total_beats
+        if cfg.mode == "Drums":
+            rows = ("HH  hi-hat", "SN  snare", "KD  kick")
+            rh = (h - 4) / 3.0
+            for r_, nm in enumerate(rows):
+                y = 2 + r_ * rh
+                c.create_rectangle(0, y, KEY_W + 24, y + rh - 1, fill="#dfe2ec", outline="")
+                c.create_text(6, y + rh / 2, text=nm[:2], anchor="w", fill="#2a2f45", font=("Segoe UI", 9, "bold"))
+                c.create_line(KEY_W + 24, y + rh, w, y + rh, fill="#2c3147")
+            kw = KEY_W + 24
+            for n in sec.notes[i]:
+                row = DRUM_ROWS.index(n.pitch) if n.pitch in DRUM_ROWS else 1
+                x = kw + n.start / total * (w - kw)
+                y = 2 + row * rh
+                c.create_rectangle(x, y + 3, x + 8, y + rh - 4, fill=color, outline="")
+        else:
+            lo, hi = self.roll_range(i, sec)
+            rh = (h - 4) / float(hi - lo + 1)
+            kw = KEY_W + 24
+            for p in range(lo, hi + 1):
+                y = 2 + (hi - p) * rh
+                black = p % 12 in (1, 3, 6, 8, 10)
+                c.create_rectangle(kw, y, w, y + rh, fill="#191c29" if black else BG2, outline="")
+                c.create_line(kw, y, w, y, fill="#2c3147" if p % 12 == 0 else "#242839")
+                c.create_rectangle(0, y, kw - 2 if not black else kw * 0.62, y + max(rh - 0.6, 1),
+                                   fill="#12141c" if black else "#dfe2ec", outline="")
+                if not black and (p % 12 == 0 or rh >= 13):
+                    c.create_text(kw - 5, y + rh / 2, anchor="e", fill="#2a2f45",
+                                  text="%s%d" % (engine.CHORD_NAMES[p % 12], p // 12 - 2),
+                                  font=("Segoe UI", 8, "bold" if p % 12 == 0 else "normal"))
+            for beat in range(total + 1):
+                x = kw + beat / total * (w - kw)
+                c.create_line(x, 0, x, h, fill=GRID if beat % sec.bpb == 0 else "#262a3c")
+            for n in sec.notes[i]:
+                x0 = kw + n.start / total * (w - kw)
+                x1 = kw + (n.start + n.dur) / total * (w - kw)
+                y = 2 + (hi - n.pitch) * rh
+                c.create_rectangle(x0, y + 1, max(x1 - 1, x0 + 3), y + max(rh - 1, 3), fill=color, outline="")
+        c.create_text(w - 8, 10, anchor="e", fill=MUTED, font=("Segoe UI", 8),
+                      text="Track %d (%s) - click to add / remove a note" % (i + 1, cfg.mode))
+        c.create_line(0, 0, 0, h, fill="#ffffff", tags="rph", state="hidden")
+
+    def roll_click(self, e):
+        sec = self.current()
+        if sec is None:
+            return
+        i = self.sel
+        cfg = self.tracks[i]
+        w, h = max(1, self.roll.winfo_width()), max(1, self.roll.winfo_height())
+        kw = KEY_W + 24
+        if e.x < kw:
+            return
+        total = sec.total_beats
+        beat = (e.x - kw) / float(w - kw) * total
+        step = 1.0 / sec.npb
+        start = int(beat / step) * step
+        if cfg.mode == "Drums":
+            row = max(0, min(2, int((e.y - 2) / ((h - 4) / 3.0))))
+            pitch = DRUM_ROWS[row]
+            for n in sec.notes[i]:
+                if n.pitch == pitch and abs(n.start - start) < step / 2:
+                    sec.notes[i].remove(n)
+                    return self.redraw()
+            sec.notes[i].append(engine.Note(start, 0.1, pitch, 70))
+        else:
+            lo, hi = self.roll_range(i, sec)
+            rh = (h - 4) / float(hi - lo + 1)
+            pitch = max(lo, min(hi, hi - int((e.y - 2) / rh)))
+            for n in sec.notes[i]:
+                if n.pitch == pitch and n.start - 1e-6 <= beat < n.start + n.dur:
+                    sec.notes[i].remove(n)
+                    return self.redraw()
+            sec.notes[i].append(engine.Note(start, step, pitch, 70))
+            self.preview(i, pitch)
+        self.redraw()
 
     # ---- velocity editor ------------------------------------------------------------
     def select_track(self, i):
@@ -1072,6 +1181,218 @@ class App:
         self.redraw()
         if was:
             self.play()
+
+    # ---- MIDI library (your own folder of MIDI files, e.g. Unison) -------------------------
+    @staticmethod
+    def _load_cfg():
+        try:
+            with open(CFG_PATH) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    def _path_key(self, path):
+        """Read 'C Ionian', 'Db Lydian' ... from the folder names. Returns (key index, scale) or None."""
+        pcs = {"C": 0, "C#": 1, "Db": 1, "D": 2, "D#": 3, "Eb": 3, "E": 4, "F": 5, "F#": 6, "Gb": 6,
+               "G": 7, "G#": 8, "Ab": 8, "A": 9, "A#": 10, "Bb": 10, "B": 11}
+        for part in reversed(path.replace("\\", "/").split("/")):
+            m = re.search(r"- ([A-G][#b]?) ([A-Za-z ]+)", part)
+            if m and m.group(1) in pcs:
+                name = m.group(2).lower()
+                if "pentatonic" in name:
+                    sc = "Pentatonic Minor" if "minor" in name else "Pentatonic Major"
+                elif "dorian" in name:
+                    sc = "Dorian"
+                elif "lydian" in name and "dominant" not in name:
+                    sc = "Lydian"
+                elif any(k in name for k in ("minor", "aeolian", "phrygian", "locrian")):
+                    sc = "Minor"
+                else:
+                    sc = "Major"
+                return pcs[m.group(1)], sc
+        return None
+
+    def open_library(self):
+        win = tk.Toplevel(self.root)
+        win.title("MIDI Library")
+        win.geometry("820x600")
+        win.configure(bg=PANEL)
+        cfg = self._load_cfg()
+        root_var = tk.StringVar(value=cfg.get("library", ""))
+        top = tk.Frame(win, bg=PANEL)
+        top.pack(fill="x", padx=8, pady=6)
+        tk.Label(top, text="Folder:", bg=PANEL, fg=FG).pack(side="left")
+        tk.Label(top, textvariable=root_var, bg=PANEL, fg=MUTED, anchor="w").pack(side="left", fill="x", expand=True, padx=6)
+        srow = tk.Frame(win, bg=PANEL)
+        srow.pack(fill="x", padx=8)
+        tk.Label(srow, text="Search:", bg=PANEL, fg=FG).pack(side="left")
+        q = tk.StringVar()
+        ttk.Entry(srow, textvariable=q, width=40).pack(side="left", padx=6)
+        tk.Label(srow, text="e.g.  Db Lydian Prog 03", bg=PANEL, fg=MUTED).pack(side="left")
+        tree = ttk.Treeview(win, show="tree", selectmode="browse")
+        tree.pack(fill="both", expand=True, padx=8, pady=6)
+        info = tk.Label(win, text="", bg=PANEL, fg=MUTED, anchor="w")
+        info.pack(fill="x", padx=8)
+        paths = {}
+        allfiles = []
+
+        def add_dir(parent, d):
+            try:
+                names = sorted(os.listdir(d))
+            except OSError:
+                return
+            for nm in names:
+                full = os.path.join(d, nm)
+                if os.path.isdir(full):
+                    iid = tree.insert(parent, "end", text="[+] " + nm, open=False)
+                    paths[iid] = full
+                    tree.insert(iid, "end", text="...")
+                elif nm.lower().endswith((".mid", ".midi")):
+                    iid = tree.insert(parent, "end", text=nm)
+                    paths[iid] = full
+
+        def on_open(_e=None):
+            iid = tree.focus()
+            kids = tree.get_children(iid)
+            if len(kids) == 1 and tree.item(kids[0], "text") == "...":
+                tree.delete(kids[0])
+                add_dir(iid, paths[iid])
+
+        tree.bind("<<TreeviewOpen>>", on_open)
+
+        def load_root():
+            tree.delete(*tree.get_children())
+            paths.clear()
+            allfiles[:] = []
+            r = root_var.get()
+            if r and os.path.isdir(r):
+                add_dir("", r)
+                for dp, _dn, fn in os.walk(r):
+                    for f in fn:
+                        if f.lower().endswith((".mid", ".midi")):
+                            allfiles.append(os.path.join(dp, f))
+                info.config(text="%d MIDI files found" % len(allfiles))
+            else:
+                info.config(text="Press 'Choose folder...' and pick the folder that holds your MIDI files.")
+
+        def choose():
+            d = filedialog.askdirectory(title="Choose your MIDI library folder", parent=win)
+            if d:
+                root_var.set(d)
+                cfg["library"] = d
+                try:
+                    with open(CFG_PATH, "w") as f:
+                        json.dump(cfg, f)
+                except OSError:
+                    pass
+                load_root()
+
+        ttk.Button(top, text="Choose folder...", command=choose).pack(side="right")
+
+        def do_search(*_a):
+            text = q.get().lower().split()
+            if not text:
+                return load_root()
+            tree.delete(*tree.get_children())
+            paths.clear()
+            hits = [f for f in allfiles if all(t in f.lower() for t in text)]
+            for f in hits[:400]:
+                iid = tree.insert("", "end", text=os.path.basename(f) + "    (" + os.path.basename(os.path.dirname(os.path.dirname(f))) + ")")
+                paths[iid] = f
+            info.config(text="%d match(es)%s" % (len(hits), " - showing the first 400" if len(hits) > 400 else ""))
+
+        q.trace_add("write", do_search)
+
+        def selected():
+            iid = tree.focus()
+            f = paths.get(iid)
+            if not f or not os.path.isfile(f):
+                info.config(text="Select a .mid file first.")
+                return None
+            return f
+
+        def as_chords():
+            f = selected()
+            if f:
+                self.library_chords(f)
+
+        def as_notes():
+            f = selected()
+            if f:
+                self.library_notes(f)
+
+        brow = tk.Frame(win, bg=PANEL)
+        brow.pack(fill="x", padx=8, pady=8)
+        ttk.Button(brow, text="Use as chords", command=as_chords).pack(side="left")
+        ttk.Button(brow, text="Load notes into selected track", command=as_notes).pack(side="left", padx=8)
+        ttk.Button(brow, text="Close", command=win.destroy).pack(side="right")
+        tk.Label(win, text="Chord Progressions -> 'Use as chords'.   Melodies / Mono / Poly -> 'Load notes into selected track'.   "
+                           "Individual Chords -> 'Use as chords' adds that chord to the progression box.",
+                 bg=PANEL, fg=MUTED, wraplength=790, justify="left").pack(fill="x", padx=8, pady=(0, 8))
+        tree.bind("<Double-1>", lambda e: (as_chords() if "chord" in (paths.get(tree.focus()) or "").lower() else as_notes())
+                  if paths.get(tree.focus()) and os.path.isfile(paths[tree.focus()]) else None)
+        load_root()
+
+    def library_chords(self, path):
+        if self.current() is None:
+            return
+        try:
+            with open(path, "rb") as f:
+                r = engine.import_midi_chords(f.read())
+        except Exception as ex:
+            messagebox.showerror("MIDI Library", "Could not read this file.\n\n%s" % ex)
+            return
+        pk = self._path_key(path)
+        key, scale = pk if pk else (r["key"], r["scale"])
+        if "individual chords" in path.lower().replace("\\", "/"):
+            root, q = r["chords"][0]
+            self.key.set(engine.NOTE_NAMES[key])
+            self.scale.set(scale)
+            st = self.settings()
+            label = engine.chord_label(st, engine.Chord((root - key) % 12, q))
+            self.prog_text.set((self.prog_text.get().strip() + "  " + label).strip())
+            self.status.config(text="Added %s to the progression box - press Apply chords" % label)
+            return
+        self.key.set(engine.NOTE_NAMES[key])
+        self.scale.set(scale)
+        self.cur_progs = None
+        if r["bpb"] in (3, 4):
+            self.bpb.set(r["bpb"])
+        n = len(r["chords"])
+        bars = next((b for b in (4, 8, 16, 32) if b >= n), 32)
+        self.bars.set(bars)
+        chords = [engine.Chord((root - key) % 12, q) for root, q in r["chords"]]
+        self._use_chords(chords, bars, "Library: %d chords from %s" % (n, os.path.basename(path)))
+
+    def library_notes(self, path):
+        sec = self.current()
+        if sec is None:
+            return
+        try:
+            with open(path, "rb") as f:
+                m = engine.read_midi_notes(f.read())
+        except Exception as ex:
+            messagebox.showerror("MIDI Library", "Could not read this file.\n\n%s" % ex)
+            return
+        pk = self._path_key(path)
+        if pk and (pk[0] != engine.NOTE_NAMES.index(self.key.get()) or pk[1] != self.scale.get()):
+            self.key.set(engine.NOTE_NAMES[pk[0]])
+            self.scale.set(pk[1])
+            self.cur_progs = None
+            for i in range(engine.NUM_TRACKS):
+                self.sync_track(i)
+            sec = self.sections[self.cur] = engine.regenerate(sec, self.settings(), self.tracks)
+        t0 = min(n[0] for n in m["notes"])
+        total = sec.total_beats
+        new = []
+        for s_, d_, p_, v_ in m["notes"]:
+            st_ = s_ - t0
+            if st_ < total - 1e-6:
+                new.append(engine.Note(st_, min(d_, total - st_), p_, v_))
+        sec.notes[self.sel] = new
+        self.status.config(text="Loaded %d notes from %s into track %d" % (len(new), os.path.basename(path), self.sel + 1))
+        self.redraw()
+        self.restart_if_playing()
 
     def import_midi(self):
         if self.current() is None:
