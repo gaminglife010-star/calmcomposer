@@ -35,7 +35,7 @@ PROGRESSIONS = {
     "Dorian": _DORIAN, "Lydian": _LYDIAN,
 }
 
-MODES = ["Melody", "Arp", "Chord", "Rhythm", "Pad", "Bass", "Drums"]
+MODES = ["Melody", "Arp", "Chord", "Rhythm", "Pad", "Strings", "Bass", "Drums"]
 
 # General MIDI sounds that suit relaxing music (name -> 0-based program).
 INSTRUMENTS = {
@@ -48,7 +48,7 @@ INSTRUMENTS = {
 PROGRAM_NAME = {v: k for k, v in INSTRUMENTS.items()}
 
 PPQ = 480
-NUM_TRACKS = 6
+NUM_TRACKS = 7
 
 # tracks: (mode, program, octave, muted)
 PRESETS = {
@@ -215,6 +215,7 @@ class Section:
     notes: list = field(default_factory=list)   # one list[Note] per track
     seed: int = 1
     custom: bool = False  # True once the chords were typed / picked by hand
+    final: bool = False   # last bar = held tonic chord (a real ending)
     var: int = 0          # accompaniment variation (chords, pad, bass, drums); the melody ignores it
 
     @property
@@ -356,7 +357,7 @@ def _track_rng(seed, i, cfg, var=0):
     return random.Random(seed * 131 + i * 17 + cfg.regen * 7919 + v * 104729)
 
 
-def gen_track(st, cfg, degrees, rng, bpb, npb):
+def gen_track(st, cfg, degrees, rng, bpb, npb, final=False):
     bars = len(degrees)
     total = bars * bpb
     slots = bpb * npb
@@ -506,6 +507,11 @@ def gen_track(st, cfg, degrees, rng, bpb, npb):
             for nn in led_voicing(deg, True):
                 add(bi * bpb, bpb * 0.99, nn, 38, True)
 
+    elif mode == "Strings":
+        for bi, deg in enumerate(degrees):
+            for j, nn in enumerate(led_voicing(deg, False)):
+                add(bi * bpb + j * 0.04, bpb * 0.99 - j * 0.04, nn, 46, True)
+
     elif mode == "Bass":
         for bi, deg in enumerate(degrees):
             root = base + deg.root
@@ -553,28 +559,47 @@ def gen_track(st, cfg, degrees, rng, bpb, npb):
             if rng.random() < 0.25:
                 add(beat_t(bi, bpb - 0.5), 0.3, 46, 40, True)
 
+    if final and bars > 0:
+        fs = (bars - 1) * bpb
+        notes = [n for n in notes if n.start < fs - 1e-6]
+        for n in notes:
+            n.dur = min(n.dur, fs - n.start)
+        ch = degrees[-1]
+        if mode == "Drums":
+            notes.append(Note(fs, 1.0, 36, 72))
+        elif mode == "Melody":
+            notes.append(Note(fs, bpb * 0.98, base + 12 + ch.root, 74))
+        elif mode == "Bass":
+            notes.append(Note(fs, bpb * 0.98, base + ch.root, 78))
+        else:
+            vel = {"Pad": 56, "Strings": 62}.get(mode, 68)
+            for j, nn in enumerate(led_voicing(ch, False)):
+                notes.append(Note(fs + (0.03 * j if mode in ("Arp", "Chord", "Rhythm") else 0.0),
+                                  bpb * 0.98, int(nn), vel))
     return notes
 
 
-def generate_section(st, tracks, seed, chords=None, var=0):
+def generate_section(st, tracks, seed, chords=None, var=0, final=False):
     custom = chords is not None
     if chords is None:
         chords = gen_chords(st, random.Random(seed * 1009 + 5), st.bars)
     sec = Section(bars=len(chords), bpb=st.bpb, npb=st.npb, chords=list(chords), seed=seed,
-                  custom=custom, var=var)
+                  custom=custom, var=var, final=final)
     regen_all(sec, st, tracks)
     return sec
 
 
 def regen_all(sec, st, tracks):
-    sec.notes = [gen_track(st, cfg, sec.chords, _track_rng(sec.seed, i, cfg, sec.var), sec.bpb, sec.npb)
+    sec.notes = [gen_track(st, cfg, sec.chords, _track_rng(sec.seed, i, cfg, sec.var), sec.bpb, sec.npb,
+                          sec.final)
                  for i, cfg in enumerate(tracks)]
 
 
 def regen_track(sec, st, tracks, i):
     cfg = tracks[i]
     cfg.regen += 1
-    sec.notes[i] = gen_track(st, cfg, sec.chords, _track_rng(sec.seed, i, cfg, sec.var), sec.bpb, sec.npb)
+    sec.notes[i] = gen_track(st, cfg, sec.chords, _track_rng(sec.seed, i, cfg, sec.var), sec.bpb, sec.npb,
+                             sec.final)
 
 
 def set_chords(sec, st, tracks, chords):
@@ -611,8 +636,11 @@ PART_NAMES = {"Intro": "Intro", "Outro": "Outro", "A": "Theme", "A2": "Theme (ne
 def _ramp(sec, f0, f1):
     """Fade velocities linearly across a section (a soft fade in / out)."""
     total = float(sec.total_beats)
+    keep = total - sec.bpb if sec.final else total + 1   # the held last chord keeps its velocity
     for ns in sec.notes:
         for n in ns:
+            if n.start >= keep - 1e-6:
+                continue
             f = f0 + (f1 - f0) * min(1.0, max(0.0, n.start / total))
             n.vel = max(1, min(127, int(n.vel * f)))
 
@@ -630,7 +658,7 @@ def _thin(sec, st, tracks, drop_modes):
         for i, cfg in enumerate(tracks):
             if ok[i] and cfg.mode in ("Melody", "Arp"):
                 sec.notes[i] = gen_track(st, cfg, sec.chords, _track_rng(sec.seed, i, cfg, sec.var),
-                                         sec.bpb, sec.npb)
+                                         sec.bpb, sec.npb, sec.final)
 
 
 
@@ -711,19 +739,21 @@ def build_arrangement(st, tracks, target_sec, home, base_seed):
             chords = vary_chords(chords, rng)
         if kind == "Outro":
             chords[-1] = tonic                               # come home on the tonic
+            if len(chords) > 1:
+                chords[-2] = Chord(7, "")                    # V -> I cadence
         if kind in ("A", "B"):
             seed = base_seed + (0 if m % 3 == 0 else 13 * m) + (7 if kind == "B" else 0)
         else:
             seed = base_seed + 101 * (k + 1)
         wave = 0.8 + 0.4 * (0.5 + 0.5 * math.sin(2 * math.pi * k / 10.0))
         stk = replace(st, population=max(0.05, min(1.0, st.population * wave)))
-        sec = generate_section(stk, tracks, seed, chords, var=k)
+        sec = generate_section(stk, tracks, seed, chords, var=k, final=(kind == "Outro"))
         if kind == "Intro":
             _thin(sec, stk, tracks, ("Melody", "Arp", "Rhythm", "Drums"))
             _ramp(sec, 0.3, 1.0)
         elif kind == "Outro":
             _thin(sec, stk, tracks, ("Rhythm", "Drums"))
-            _ramp(sec, 1.0, 0.12)
+            _ramp(sec, 1.0, 0.65)
         sections.append(sec)
         span = b * bar_sec
         parts.append((PART_NAMES[kind], kind, b, acc, acc + span))
@@ -806,3 +836,166 @@ def to_messages(sections, st, tracks):
         offset += sec.total_beats
     msgs.sort(key=lambda m: (m[0], m[1]))
     return msgs
+
+
+# pad every preset with a 7th track (Strings, muted until you switch it on)
+for _p in PRESETS.values():
+    while len(_p["tracks"]) < NUM_TRACKS:
+        _p["tracks"].append(("Strings", 48, 4, True))
+
+
+# ---- import chords from a MIDI file ------------------------------------------------------
+
+_KK_MAJOR = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
+_KK_MINOR = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
+
+
+def read_midi_notes(data):
+    """Parse a standard MIDI file. Returns dict(notes=[(start_beat, dur_beat, pitch, vel)],
+    bpb, tempo) with times in quarter-note beats. Drum channel is skipped."""
+    if data[:4] != b"RIFF" and data[:4] != b"MThd":
+        raise ValueError("This is not a MIDI file.")
+    if data[:4] == b"RIFF":
+        i = data.find(b"MThd")
+        if i < 0:
+            raise ValueError("This is not a MIDI file.")
+        data = data[i:]
+    ntrk = int.from_bytes(data[10:12], "big")
+    div = int.from_bytes(data[12:14], "big")
+    if div & 0x8000:
+        raise ValueError("SMPTE-timed MIDI files are not supported.")
+    pos = 8 + int.from_bytes(data[4:8], "big")
+    notes, bpb, tempo = [], 4, 120.0
+    for _ in range(ntrk):
+        if data[pos:pos + 4] != b"MTrk":
+            break
+        ln = int.from_bytes(data[pos + 4:pos + 8], "big")
+        trk = data[pos + 8:pos + 8 + ln]
+        pos += 8 + ln
+        t, j, run = 0, 0, 0
+        on = {}
+        while j < len(trk):
+            d = 0
+            while True:
+                b = trk[j]; j += 1
+                d = (d << 7) | (b & 0x7F)
+                if not b & 0x80:
+                    break
+            t += d
+            b = trk[j]
+            if b == 0xFF:
+                typ = trk[j + 1]; j += 2
+                l = 0
+                while True:
+                    c = trk[j]; j += 1
+                    l = (l << 7) | (c & 0x7F)
+                    if not c & 0x80:
+                        break
+                body = trk[j:j + l]; j += l
+                if typ == 0x51 and l == 3 and tempo == 120.0:
+                    tempo = 60000000.0 / max(1, int.from_bytes(body, "big"))
+                elif typ == 0x58 and l >= 2 and not notes:
+                    bpb = max(1, body[0] * 4 // (1 << body[1])) if body[1] <= 3 else 4
+                continue
+            if b in (0xF0, 0xF7):
+                l = 0
+                j += 1
+                while True:
+                    c = trk[j]; j += 1
+                    l = (l << 7) | (c & 0x7F)
+                    if not c & 0x80:
+                        break
+                j += l
+                continue
+            if b & 0x80:
+                run = b; j += 1
+            st_ = run & 0xF0
+            ch = run & 0x0F
+            if st_ in (0xC0, 0xD0):
+                j += 1
+                continue
+            a, v = trk[j], trk[j + 1]; j += 2
+            if ch == 9:
+                continue
+            if st_ == 0x90 and v > 0:
+                on.setdefault((ch, a), []).append((t, v))
+            elif st_ == 0x80 or (st_ == 0x90 and v == 0):
+                q = on.get((ch, a))
+                if q:
+                    t0, v0 = q.pop(0)
+                    notes.append((t0 / float(div), max(1, t - t0) / float(div), a, v0))
+    if not notes:
+        raise ValueError("No notes found in this MIDI file.")
+    notes.sort()
+    return dict(notes=notes, bpb=bpb, tempo=tempo)
+
+
+def detect_key(notes):
+    """Krumhansl-Kessler key finding. Returns (key 0-11, 'Major' or 'Minor')."""
+    h = [0.0] * 12
+    for s, d, p, v in notes:
+        h[p % 12] += d
+    best = (-9, 0, "Major")
+    for k in range(12):
+        for prof, nm in ((_KK_MAJOR, "Major"), (_KK_MINOR, "Minor")):
+            a = [h[(k + i) % 12] for i in range(12)]
+            ma, mb = sum(a) / 12.0, sum(prof) / 12.0
+            num = sum((x - ma) * (y - mb) for x, y in zip(a, prof))
+            den = (sum((x - ma) ** 2 for x in a) * sum((y - mb) ** 2 for y in prof)) ** 0.5
+            r = num / den if den else -1
+            if r > best[0]:
+                best = (r, k, nm)
+    return best[1], best[2]
+
+
+def _detect_window(notes, t0, t1):
+    h = [0.0] * 12
+    low = [0.0] * 12
+    lo_p = 999
+    for s, d, p, v in notes:
+        a, b = max(s, t0), min(s + d, t1)
+        if b > a:
+            h[p % 12] += (b - a) * (0.5 + v / 127.0)
+            lo_p = min(lo_p, p)
+    if sum(h) == 0:
+        return None
+    for s, d, p, v in notes:
+        if p <= lo_p + 3 and min(s + d, t1) > max(s, t0):
+            low[p % 12] += 1
+    tot = sum(h)
+    best = None
+    for root in range(12):
+        for q, iv in QUALITIES.items():
+            pcs = set((root + i) % 12 for i in iv)
+            inside = sum(h[x] for x in pcs) / tot
+            outside = 1 - inside
+            missing = sum(1 for x in pcs if h[x] < 0.04 * tot)
+            score = inside - 1.5 * outside - 0.12 * missing - 0.03 * len(iv)
+            if low[root] > 0:
+                score += 0.12
+            if q in ("", "m"):
+                score += 0.05
+            if best is None or score > best[0]:
+                best = (score, root, q)
+    return best[1], best[2]
+
+
+def import_midi_chords(data, max_bars=32):
+    """Read a chord-progression MIDI file. Returns dict(chords=[(root_pc, quality)],
+    key, scale, bpb, tempo, bars). One chord per bar (empty bars repeat the last one)."""
+    m = read_midi_notes(data)
+    notes, bpb = m["notes"], m["bpb"]
+    key, mode = detect_key(notes)
+    end = max(s + d for s, d, p, v in notes)
+    bars = max(1, min(max_bars, int(math.ceil(end / bpb - 0.02))))
+    out, last = [], None
+    for b in range(bars):
+        r = _detect_window(notes, b * bpb, (b + 1) * bpb)
+        if r is None:
+            r = last
+        if r is not None:
+            last = r
+        out.append(r)
+    first = next((c for c in out if c), (key, "" if mode == "Major" else "m"))
+    out = [c or first for c in out]
+    return dict(chords=out, key=key, scale=mode, bpb=bpb, tempo=m["tempo"], bars=bars)

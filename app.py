@@ -1,7 +1,7 @@
-"""CalmComposer v2 - a free MIDI idea generator for calm piano,
+"""CalmComposer v4 - a free MIDI idea generator for calm piano,
 piano + nature and relaxing lofi.
 
-6 tracks, sections A-F, clickable chords, live preview (Windows built-in
+7 tracks, sections A-F, clickable chords, live preview (Windows built-in
 synth) and MIDI export for your DAW.
 """
 import random
@@ -21,11 +21,13 @@ FG = "#d6dbe8"
 MUTED = "#6b7390"
 GRID = "#2f3449"
 SEL = "#4a6fa5"
-COLORS = ["#8ab4f8", "#f4a8c0", "#9ece6a", "#bb9af7", "#7dcfff", "#e0af68"]
+COLORS = ["#8ab4f8", "#f4a8c0", "#9ece6a", "#bb9af7", "#7dcfff", "#e0af68", "#f7768e"]
 DIM = "#4a5068"
 
 RULER = 22
-LANE = 62
+LANE = 56
+KEY_W = 40
+VEL_H = 96
 CHORD_H = 34
 TL_H = 30
 TL_COLORS = {"Intro": "#5b6b8c", "A": "#8ab4f8", "A2": "#6f9be0",
@@ -78,7 +80,7 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title("CalmComposer")
-        root.geometry("1240x830")
+        root.geometry("1280x940")
         root.minsize(1100, 780)
         root.configure(bg=BG)
 
@@ -139,6 +141,11 @@ class App:
         self.play_full = False
         self.tl_x0, self.tl_w, self.tl_y0 = 6, 100, 0
         self.active = "Calm Piano"
+        self.sel = 0
+        self.vdrag = None
+        self.vdev = tk.IntVar(value=18)
+        self.vr0 = tk.IntVar(value=100)
+        self.vr1 = tk.IntVar(value=127)
         self.cur_progs = None
         self.key = tk.StringVar(value="C")
         self.scale = tk.StringVar(value="Major")
@@ -160,7 +167,7 @@ class App:
         for _ in range(engine.NUM_TRACKS):
             self.tv.append(dict(
                 mode=tk.StringVar(value="Melody"), inst=tk.StringVar(value="Acoustic Piano"),
-                oct=tk.IntVar(value=4), vol=tk.IntVar(value=100),
+                oct=tk.IntVar(value=3), vol=tk.IntVar(value=100),
                 mute=tk.BooleanVar(value=False), solo=tk.BooleanVar(value=False)))
 
     # ---- layout ----------------------------------------------------------------
@@ -281,6 +288,7 @@ class App:
         self.prog_entry.pack(side="left")
         self.prog_entry.bind("<Return>", lambda e: self.apply_progression())
         ttk.Button(prow, text="Apply chords", command=self.apply_progression).pack(side="left", padx=6)
+        ttk.Button(prow, text="Import MIDI chords", command=self.import_midi).pack(side="left")
 
         ttk.Button(btns, text="GO", style="Go.TButton", command=self.go, width=14).pack(fill="x")
         ttk.Button(btns, text="Gen Chords", command=self.gen_chords).pack(fill="x", pady=(6, 0))
@@ -300,11 +308,31 @@ class App:
         cf.pack_propagate(False)
         tk.Label(cf, text="Chords  (click a chord to change it)", bg=PANEL, fg=MUTED).pack(anchor="w", padx=10, pady=8)
 
-        self.canvas = tk.Canvas(mid, bg=BG, highlightthickness=0,
+        right = tk.Frame(mid, bg=BG)
+        right.pack(side="left", fill="both", expand=True)
+        self.canvas = tk.Canvas(right, bg=BG, highlightthickness=0,
                                 height=RULER + engine.NUM_TRACKS * LANE + CHORD_H)
-        self.canvas.pack(side="left", fill="both", expand=True)
+        self.canvas.pack(side="top", fill="both", expand=True)
         self.canvas.bind("<Configure>", lambda e: self.redraw())
         self.canvas.bind("<Button-1>", self.on_click)
+
+        vbar = tk.Frame(right, bg=PANEL)
+        vbar.pack(side="top", fill="x")
+        self.vel_title = tk.Label(vbar, text="Velocity", bg=PANEL, fg=FG, font=("Segoe UI", 9, "bold"))
+        self.vel_title.pack(side="left", padx=(8, 12), pady=3)
+        ttk.Button(vbar, text="Randomize", style="Small.TButton", command=self.vel_randomize).pack(side="left")
+        tk.Label(vbar, text="Deviation", bg=PANEL, fg=MUTED).pack(side="left", padx=(8, 3))
+        ttk.Spinbox(vbar, from_=0, to=64, textvariable=self.vdev, width=4).pack(side="left")
+        ttk.Button(vbar, text="Ramp", style="Small.TButton", command=self.vel_ramp).pack(side="left", padx=(16, 4))
+        ttk.Spinbox(vbar, from_=1, to=127, textvariable=self.vr0, width=4).pack(side="left")
+        tk.Label(vbar, text="to", bg=PANEL, fg=MUTED).pack(side="left", padx=3)
+        ttk.Spinbox(vbar, from_=1, to=127, textvariable=self.vr1, width=4).pack(side="left")
+        tk.Label(vbar, text="drag the dots to change a note's velocity", bg=PANEL, fg=MUTED).pack(side="right", padx=8)
+        self.vcanvas = tk.Canvas(right, bg=BG2, highlightthickness=0, height=VEL_H)
+        self.vcanvas.pack(side="top", fill="x")
+        self.vcanvas.bind("<Button-1>", self.vel_press)
+        self.vcanvas.bind("<B1-Motion>", self.vel_drag)
+        self.vcanvas.bind("<ButtonRelease-1>", self.vel_release)
 
         if not self.midi.ok:
             self.status.config(text="Preview: Windows only")
@@ -316,8 +344,10 @@ class App:
         row.pack_propagate(False)
         line1 = tk.Frame(row, bg=PANEL)
         line1.pack(fill="x", padx=6, pady=(5, 0))
-        tk.Label(line1, text=str(i + 1), bg=COLORS[i], fg="#10131c", width=2,
-                 font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 4))
+        nb = tk.Label(line1, text=str(i + 1), bg=COLORS[i], fg="#10131c", width=2,
+                      font=("Segoe UI", 9, "bold"), cursor="hand2")
+        nb.pack(side="left", padx=(0, 4))
+        nb.bind("<Button-1>", lambda e, i=i: self.select_track(i))
         mc = ttk.Combobox(line1, textvariable=v["mode"], values=engine.MODES, state="readonly", width=7)
         mc.pack(side="left")
         mc.bind("<<ComboboxSelected>>", lambda e, i=i: self.on_mode(i))
@@ -332,7 +362,7 @@ class App:
         line2 = tk.Frame(row, bg=PANEL)
         line2.pack(fill="x", padx=6, pady=(3, 0))
         tk.Label(line2, text="Octave", bg=PANEL, fg=MUTED).pack(side="left", padx=(24, 4))
-        sb = ttk.Spinbox(line2, from_=0, to=8, textvariable=v["oct"], width=3,
+        sb = ttk.Spinbox(line2, from_=-2, to=7, textvariable=v["oct"], width=3,
                          command=lambda i=i: self.on_oct(i))
         sb.pack(side="left")
         sb.bind("<Return>", lambda e, i=i: self.on_oct(i))
@@ -361,7 +391,7 @@ class App:
         cfg.mode = v["mode"].get()
         cfg.program = engine.INSTRUMENTS.get(v["inst"].get(), 0)
         try:
-            cfg.octave = max(0, min(8, int(v["oct"].get())))
+            cfg.octave = max(0, min(8, int(v["oct"].get()) + 1))   # shown like Ableton: C3 = 60
         except (tk.TclError, ValueError):
             pass
         cfg.vol = int(float(v["vol"].get()))
@@ -407,7 +437,7 @@ class App:
             v = self.tv[i]
             v["mode"].set(mode)
             v["inst"].set(engine.PROGRAM_NAME.get(prog, "Acoustic Piano"))
-            v["oct"].set(octv)
+            v["oct"].set(octv - 1)
             v["vol"].set(100)
             v["mute"].set(muted)
             v["solo"].set(False)
@@ -595,6 +625,7 @@ class App:
         c = self.canvas
         c.itemconfigure("ph", state="hidden")
         c.itemconfigure("tph", state="hidden")
+        self.vcanvas.itemconfigure("vph", state="hidden")
         if self.is_playing() and self.play_ranges:
             total = self.play_ranges[-1][1]
             pos = (time.perf_counter() - self.t0) % total
@@ -611,9 +642,11 @@ class App:
                             self.sec_var.set(k)
                             self.seed.set(str(self.sections[k].seed))
                             self.redraw()
-                        x = (pos - a_) / (b_ - a_) * c.winfo_width()
+                        x = KEY_W + (pos - a_) / (b_ - a_) * (c.winfo_width() - KEY_W)
                         c.coords("ph", x, 0, x, c.winfo_height())
                         c.itemconfigure("ph", state="normal")
+                        self.vcanvas.coords("vph", x, 0, x, VEL_H)
+                        self.vcanvas.itemconfigure("vph", state="normal")
                         break
         self.root.after(30, self.tick)
 
@@ -708,6 +741,20 @@ class App:
             lo, hi = mid - 6, mid + 6
         return lo, hi
 
+    def xb(self, beat, total, w):
+        return KEY_W + beat / total * (w - KEY_W)
+
+    def draw_keys(self, c, i, y0, lo, hi, rh, color):
+        for p in range(lo, hi + 1):
+            y = y0 + 2 + (hi - p) * rh
+            black = p % 12 in (1, 3, 6, 8, 10)
+            c.create_rectangle(0, y, KEY_W - 2 if not black else KEY_W * 0.62, y + max(rh - 0.4, 1.5),
+                               fill="#12141c" if black else "#dfe2ec", outline="")
+            if p % 12 == 0:
+                c.create_text(KEY_W - 5, y + rh / 2, text="C%d" % (p // 12 - 2), anchor="e",
+                              fill="#2a2f45", font=("Segoe UI", 7, "bold"))
+                c.create_line(KEY_W, y + rh, c.winfo_width(), y + rh, fill="#2c3147")
+
     def redraw(self):
         c = self.canvas
         c.delete("all")
@@ -721,11 +768,23 @@ class App:
             c.create_rectangle(0, y0, w, y0 + LANE - 1, fill=BG if i % 2 == 0 else BG2, outline="")
         if sec is None:
             c.create_line(0, 0, 0, 10, fill="#ffffff", tags="ph", state="hidden")
+            self.redraw_vel()
             return
         total = sec.total_beats
         height = RULER + engine.NUM_TRACKS * LANE + CHORD_H
+        for i, cfg in enumerate(self.tracks):
+            y0 = RULER + i * LANE
+            if cfg.mode == "Drums":
+                for r_, nm in enumerate(("HH", "SN", "KD")):
+                    ly = y0 + 3 + r_ * (LANE - 6) / 3.0
+                    c.create_rectangle(0, ly + 1, KEY_W - 2, ly + (LANE - 6) / 3.0 - 1, fill="#dfe2ec", outline="")
+                    c.create_text(KEY_W - 5, ly + (LANE - 6) / 6.0, text=nm, anchor="e", fill="#2a2f45",
+                                  font=("Segoe UI", 7, "bold"))
+            else:
+                lo, hi = self.lane_range(i, sec)
+                self.draw_keys(c, i, y0, lo, hi, (LANE - 4) / float(hi - lo + 1), COLORS[i])
         for beat in range(total + 1):
-            x = beat / total * w
+            x = self.xb(beat, total, w)
             bar = beat % sec.bpb == 0
             c.create_line(x, RULER if not bar else 0, x, height, fill=GRID if bar else "#262a3c")
             if bar and beat < total:
@@ -736,7 +795,7 @@ class App:
             if cfg.mode == "Drums":
                 lane = (LANE - 6) / 3.0
                 for n in sec.notes[i]:
-                    x = n.start / total * w
+                    x = self.xb(n.start, total, w)
                     row = DRUM_ROWS.index(n.pitch) if n.pitch in DRUM_ROWS else 1
                     ly = y0 + 3 + row * lane
                     c.create_rectangle(x, ly + 1, x + 4, ly + lane - 1, fill=color, outline="")
@@ -744,16 +803,19 @@ class App:
                 lo, hi = self.lane_range(i, sec)
                 rh = (LANE - 4) / float(hi - lo + 1)
                 for n in sec.notes[i]:
-                    x0 = n.start / total * w
-                    x1 = (n.start + n.dur) / total * w
+                    x0 = self.xb(n.start, total, w)
+                    x1 = self.xb(n.start + n.dur, total, w)
                     y = y0 + 2 + (hi - n.pitch) * rh
                     c.create_rectangle(x0, y, max(x1 - 1, x0 + 2), y + max(rh - 0.5, 2),
                                        fill=color, outline="")
+        y0 = RULER + self.sel * LANE
+        c.create_rectangle(1, y0, w - 1, y0 + LANE - 1, outline=COLORS[self.sel], width=2)
         st = self.settings()
         top = RULER + engine.NUM_TRACKS * LANE
+        c.create_text(KEY_W / 2, top + CHORD_H / 2, text="Chords", fill=MUTED, font=("Segoe UI", 8))
         for b, deg in enumerate(sec.chords):
-            x0 = b * sec.bpb / total * w
-            x1 = (b + 1) * sec.bpb / total * w
+            x0 = self.xb(b * sec.bpb, total, w)
+            x1 = self.xb((b + 1) * sec.bpb, total, w)
             c.create_rectangle(x0 + 2, top + 3, x1 - 2, top + CHORD_H - 3, fill=FIELD, outline="")
             c.create_text((x0 + x1) / 2, top + CHORD_H / 2, text=engine.chord_name_for(st, deg),
                           fill=FG, font=("Segoe UI", 10, "bold"))
@@ -762,6 +824,99 @@ class App:
         c.create_line(0, 0, 0, 10, fill="#ffffff", width=2, tags="tph", state="hidden")
         if self.root.focus_get() is not self.prog_entry:
             self.prog_text.set("  ".join(engine.chord_label(st, ch) for ch in sec.chords))
+        self.redraw_vel()
+
+    # ---- velocity editor ------------------------------------------------------------
+    def select_track(self, i):
+        self.sel = i
+        self.redraw()
+
+    def vel_y(self, v):
+        return 8 + (127 - v) / 126.0 * (VEL_H - 16)
+
+    def vel_val(self, y):
+        return int(max(1, min(127, round(127 - (y - 8) / float(VEL_H - 16) * 126))))
+
+    def redraw_vel(self):
+        c = self.vcanvas
+        c.delete("all")
+        w = c.winfo_width()
+        sec = self.current()
+        i = self.sel
+        self.vel_title.config(text="Velocity  -  track %d (%s)" % (i + 1, self.tracks[i].mode))
+        for v in (127, 96, 64, 32, 1):
+            y = self.vel_y(v)
+            c.create_line(KEY_W, y, w, y, fill="#2a2f45")
+            c.create_text(KEY_W - 5, y, text=str(v), anchor="e", fill=MUTED, font=("Segoe UI", 7))
+        if sec is not None:
+            total = sec.total_beats
+            for beat in range(0, total + 1, sec.bpb):
+                x = self.xb(beat, total, w)
+                c.create_line(x, 0, x, VEL_H, fill=GRID)
+            color = COLORS[i]
+            for n in sec.notes[i]:
+                x = self.xb(n.start, total, w)
+                y = self.vel_y(n.vel)
+                c.create_line(x, VEL_H, x, y, fill=color)
+                c.create_oval(x - 3, y - 3, x + 3, y + 3, fill=color, outline="")
+        c.create_line(0, 0, 0, VEL_H, fill="#ffffff", tags="vph", state="hidden")
+
+    def vel_press(self, e):
+        sec = self.current()
+        if sec is None:
+            return
+        w = max(1, self.vcanvas.winfo_width())
+        total = sec.total_beats
+        best, bd = None, 1e9
+        for n in sec.notes[self.sel]:
+            d = abs(self.xb(n.start, total, w) - e.x) * 3 + abs(self.vel_y(n.vel) - e.y)
+            if d < bd:
+                best, bd = n, d
+        if best is not None and abs(self.xb(best.start, total, w) - e.x) <= 10:
+            self.vdrag = best
+            best.vel = self.vel_val(e.y)
+            self.redraw_vel()
+
+    def vel_drag(self, e):
+        if self.vdrag is not None:
+            self.vdrag.vel = self.vel_val(e.y)
+            self.redraw_vel()
+
+    def vel_release(self, e):
+        if self.vdrag is not None:
+            self.vdrag = None
+            self.restart_if_playing()
+
+    def _vel_notes(self):
+        sec = self.current()
+        return (sec, sec.notes[self.sel]) if sec is not None else (None, [])
+
+    def vel_randomize(self):
+        sec, notes = self._vel_notes()
+        try:
+            dev = max(0, min(64, int(self.vdev.get())))
+        except (tk.TclError, ValueError):
+            dev = 18
+        for n in notes:
+            n.vel = max(1, min(127, n.vel + random.randint(-dev, dev)))
+        self.status.config(text="Randomized velocity of track %d (+/- %d)" % (self.sel + 1, dev))
+        self.redraw_vel()
+        self.restart_if_playing()
+
+    def vel_ramp(self):
+        sec, notes = self._vel_notes()
+        if sec is None:
+            return
+        try:
+            a, b = int(self.vr0.get()), int(self.vr1.get())
+        except (tk.TclError, ValueError):
+            return
+        total = float(sec.total_beats)
+        for n in notes:
+            n.vel = max(1, min(127, int(round(a + (b - a) * n.start / total))))
+        self.status.config(text="Ramp %d to %d applied to track %d" % (a, b, self.sel + 1))
+        self.redraw_vel()
+        self.restart_if_playing()
 
     def draw_timeline(self, w, top):
         c = self.canvas
@@ -791,16 +946,24 @@ class App:
             return
         w = max(1, self.canvas.winfo_width())
         top = RULER + engine.NUM_TRACKS * LANE
+        pw = max(1, w - KEY_W)
         if e.y >= top:
-            bar = max(0, min(sec.bars - 1, int(e.x / w * sec.bars)))
+            if e.x < KEY_W:
+                return
+            bar = max(0, min(sec.bars - 1, int((e.x - KEY_W) / pw * sec.bars)))
             return self.chord_menu(bar, e)
         if e.y < RULER:
             return
         i = int((e.y - RULER) // LANE)
         if i >= engine.NUM_TRACKS:
             return
+        if i != self.sel:
+            self.sel = i
+        if e.x < KEY_W:
+            self.redraw()
+            return
         cfg = self.tracks[i]
-        beat = e.x / w * sec.total_beats
+        beat = (e.x - KEY_W) / pw * sec.total_beats
         step = 1.0 / sec.npb
         start = int(beat / step) * step
         y_in = e.y - RULER - i * LANE
@@ -894,16 +1057,46 @@ class App:
             bars = next((b for b in (4, 8, 16, 32) if b >= len(chords)), 32)
             self.bars.set(bars)
             st = self.settings()
+        self._use_chords(chords, bars, "Chords applied")
+
+    def _use_chords(self, chords, bars, msg):
+        sec = self.current()
+        st = self.settings()
         cycled = [chords[i % len(chords)] for i in range(bars)]
         for i in range(engine.NUM_TRACKS):
             self.sync_track(i)
         was = self.is_playing() and not self.play_full
         self.sections[self.cur] = engine.generate_section(st, self.tracks, sec.seed, cycled)
-        self.status.config(text="Chords applied" + (" (repeated to fill the bars)" if len(chords) < bars else ""))
+        self.status.config(text=msg + (" (repeated to fill the bars)" if len(chords) < bars else ""))
         self.root.focus_set()
         self.redraw()
         if was:
             self.play()
+
+    def import_midi(self):
+        if self.current() is None:
+            return
+        path = filedialog.askopenfilename(title="Choose a MIDI file with chords",
+                                          filetypes=[("MIDI files", "*.mid *.midi"), ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            with open(path, "rb") as f:
+                r = engine.import_midi_chords(f.read())
+        except Exception as ex:
+            messagebox.showerror("Import MIDI chords", "Could not read this file.\n\n%s" % ex)
+            return
+        self.key.set(engine.NOTE_NAMES[r["key"]])
+        self.scale.set(r["scale"])
+        self.cur_progs = None
+        if r["bpb"] in (3, 4):
+            self.bpb.set(r["bpb"])
+        n = len(r["chords"])
+        bars = next((b for b in (4, 8, 16, 32) if b >= n), 32)
+        self.bars.set(bars)
+        chords = [engine.Chord((root - r["key"]) % 12, q) for root, q in r["chords"]]
+        self._use_chords(chords, bars, "Imported %d chords from %s  (key %s %s, file tempo %d BPM)" % (
+            n, path.replace("\\", "/").split("/")[-1], self.key.get(), r["scale"], round(r["tempo"])))
 
     def on_close(self):
         self.stop()
