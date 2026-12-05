@@ -874,8 +874,9 @@ class App:
     def export_audio(self, full):
         try:
             import audio
-        except ImportError:
-            messagebox.showerror("Audio export", "Audio export needs numpy, which is missing in this build.")
+        except Exception as ex:
+            messagebox.showerror("Audio export", "Audio export could not start:\n%s\n\nMake sure audio.py is in your "
+                                 "GitHub repo and build.yml installs numpy (see README), then rebuild." % ex)
             return
         if getattr(self, "aud_busy", False):
             self.status.config(text="Audio is still rendering...")
