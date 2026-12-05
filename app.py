@@ -138,6 +138,8 @@ class App:
               selectbackground=[("readonly", FIELD)], selectforeground=[("readonly", FG)])
         s.configure("TSpinbox", fieldbackground=FIELD, foreground=FG, arrowcolor=FG)
         s.configure("TEntry", fieldbackground=FIELD, foreground=FG)
+        s.configure("Treeview", background=FIELD, fieldbackground=FIELD, foreground=FG, rowheight=22, borderwidth=0)
+        s.map("Treeview", background=[("selected", SEL)], foreground=[("selected", "#ffffff")])
         s.configure("Horizontal.TScale", background=PANEL, troughcolor=FIELD)
         self.root.option_add("*TCombobox*Listbox.background", FIELD)
         self.root.option_add("*TCombobox*Listbox.foreground", FG)
@@ -238,6 +240,9 @@ class App:
         menu.add_command(label="This section (MIDI)", command=lambda: self.export(False))
         menu.add_command(label="Whole song A-F (MIDI)", command=lambda: self.export(True))
         menu.add_command(label="Full track (MIDI)", command=self.export_full)
+        menu.add_separator()
+        menu.add_command(label="Audio WAV - this section", command=lambda: self.export_audio(False))
+        menu.add_command(label="Audio WAV - full track", command=lambda: self.export_audio(True))
         mb.config(menu=menu)
         mb.pack(side="left", padx=(0, 8))
         tk.Button(rf, text="Library", command=self.open_library, bg=FIELD, fg=FG, relief="flat", bd=0,
@@ -865,6 +870,61 @@ class App:
             f.write(engine.to_midi(self.full, self.settings(), self.tracks, self.main_vol.get()))
         self.status.config(text="Saved: " + path)
 
+    # ---- audio export (WAV, no DAW needed) -----------------------------------------------
+    def export_audio(self, full):
+        try:
+            import audio
+        except ImportError:
+            messagebox.showerror("Audio export", "Audio export needs numpy, which is missing in this build.")
+            return
+        if getattr(self, "aud_busy", False):
+            self.status.config(text="Audio is still rendering...")
+            return
+        if full:
+            if not self.ensure_full():
+                return
+            secs = list(self.full)
+            tag = "%dmin" % self.minutes()
+        else:
+            if self.current() is None:
+                return
+            secs = [self.current()]
+            tag = "section%s" % "ABCDEF"[self.cur]
+        for i in range(engine.NUM_TRACKS):
+            self.sync_track(i)
+        st = self.settings()
+        name = "%s_%s_%s.wav" % (self.active.replace(" + ", "_").replace(" ", "_"), self.key.get().replace("#", "s"), tag)
+        path = filedialog.asksaveasfilename(defaultextension=".wav", initialfile=name,
+                                            filetypes=[("WAV audio", "*.wav")])
+        if not path:
+            return
+        self.aud_busy, self.aud_state = True, [0.0, None, None]
+        tracks = copy.deepcopy(self.tracks)
+        master = self.main_vol.get()
+
+        def work():
+            try:
+                audio.render(secs, st, tracks, master, path, lambda f: self.aud_state.__setitem__(0, f))
+                self.aud_state[1] = "Saved: " + path
+            except Exception as ex:
+                self.aud_state[2] = str(ex)
+
+        threading.Thread(target=work, daemon=True).start()
+        self._poll_audio()
+
+    def _poll_audio(self):
+        f, ok, err = self.aud_state
+        if err:
+            self.aud_busy = False
+            self.status.config(text="Audio export failed")
+            messagebox.showerror("Audio export", err)
+        elif ok:
+            self.aud_busy = False
+            self.status.config(text=ok)
+        else:
+            self.status.config(text="Rendering audio... %d%%" % int(f * 100))
+            self.root.after(300, self._poll_audio)
+
     # ---- export ------------------------------------------------------------------------
     def export(self, whole_song):
         if whole_song:
@@ -1454,8 +1514,13 @@ class App:
         q = tk.StringVar()
         ttk.Entry(srow, textvariable=q, width=40).pack(side="left", padx=6)
         tk.Label(srow, text="e.g.  Db Lydian Prog 03", bg=PANEL, fg=MUTED).pack(side="left")
-        tree = ttk.Treeview(win, show="tree", selectmode="browse")
-        tree.pack(fill="both", expand=True, padx=8, pady=6)
+        tfr = tk.Frame(win, bg=PANEL)
+        tfr.pack(fill="both", expand=True, padx=8, pady=6)
+        tree = ttk.Treeview(tfr, show="tree", selectmode="browse")
+        tsb = ttk.Scrollbar(tfr, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=tsb.set)
+        tsb.pack(side="right", fill="y")
+        tree.pack(side="left", fill="both", expand=True)
         info = tk.Label(win, text="", bg=PANEL, fg=MUTED, anchor="w")
         info.pack(fill="x", padx=8)
         paths = {}
