@@ -188,6 +188,7 @@ class TrackCfg:
     mute: bool = False
     solo: bool = False
     regen: int = 0
+    pan: int = 64
 
 
 @dataclass
@@ -787,7 +788,7 @@ def _chunk(events, end_tick):
     return b"MTrk" + struct.pack(">I", len(data)) + bytes(data)
 
 
-def to_midi(sections, st, tracks) -> bytes:
+def to_midi(sections, st, tracks, master=100) -> bytes:
     total_beats = sum(s.total_beats for s in sections)
     end_tick = int(total_beats * PPQ)
     tempo = int(60_000_000 / st.bpm)
@@ -804,6 +805,8 @@ def to_midi(sections, st, tracks) -> bytes:
         ev = [(0, 0, _meta(0x03, ("Track %d %s" % (i + 1, cfg.mode)).encode()))]
         if cfg.mode != "Drums":
             ev.append((0, -1, bytes([0xC0 | ch, cfg.program])))
+        ev.append((0, -1, bytes([0xB0 | ch, 10, max(0, min(127, cfg.pan))])))
+        ev.append((0, -1, bytes([0xB0 | ch, 7, max(0, min(127, master))])))
         count = 0
         offset = 0.0
         for sec in sections:
@@ -821,12 +824,16 @@ def to_midi(sections, st, tracks) -> bytes:
     return header + b"".join(chunks)
 
 
-def to_messages(sections, st, tracks):
+def to_messages(sections, st, tracks, master=100):
     """Time-sorted (sec, order, status, d1, d2, track_index) for live playback.
     Velocities are raw; the player applies volume / mute live."""
     spb = 60.0 / st.bpm
     msgs = []
     offset = 0.0
+    for i, cfg in enumerate(tracks):
+        ch = channel_of(i, cfg)
+        msgs.append((0.0, -1, 0xB0 | ch, 10, max(0, min(127, cfg.pan)), i))
+        msgs.append((0.0, -1, 0xB0 | ch, 7, max(0, min(127, master)), i))
     for sec in sections:
         for i, cfg in enumerate(tracks):
             ch = channel_of(i, cfg)
