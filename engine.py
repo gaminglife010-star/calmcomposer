@@ -35,7 +35,7 @@ PROGRESSIONS = {
     "Dorian": _DORIAN, "Lydian": _LYDIAN,
 }
 
-MODES = ["Melody", "Arp", "Chord", "Ballad", "Rhythm", "Pad", "Strings", "Bass", "Drums"]
+MODES = ["Melody", "Arp", "Chord", "Ballad", "Flow", "Rhythm", "Pad", "Strings", "Bass", "Drums"]
 
 # General MIDI sounds that suit relaxing music (name -> 0-based program).
 INSTRUMENTS = {
@@ -210,6 +210,7 @@ class Settings:
     swing: float = 0.0
     humanize: float = 0.4
     sevenths: bool = False
+    flow: object = None    # style profile for the Flow piano mode
     progs: object = None   # optional list of progressions (a mood overrides the default)
 
 
@@ -413,6 +414,7 @@ def gen_track(st, cfg, degrees, rng, bpb, npb, final=False):
         return p
 
     prev = [None]
+    prev_idx = [None]
 
     def led_voicing(chord, triad_only=False):
         """Pick the inversion closest to the previous chord (smooth voice leading),
@@ -497,6 +499,72 @@ def gen_track(st, cfg, degrees, rng, bpb, npb, final=False):
                 dur = (end - h) * step * 0.97
                 for j, nn in enumerate(ch + [base + deg.root - 12]):
                     add(tm(bi, h) + j * 0.05, dur, nn, 56)
+
+    elif mode == "Flow":
+        fp = st.flow or DEFAULT_FLOW
+        beat_s = 60.0 / st.bpm
+        bar_s = bpb * beat_s
+        mult = max(0.45, min(1.5, 0.5 + pop * 1.25))
+        scale_pcs = set((st.key + p) % 12 for p in SCALES[st.scale])
+        lo_p = max(24, min(fp["lo"], 52))
+        hi_p = max(76, min(fp["hi"], 100))
+        for bi, deg in enumerate(degrees):
+            nxt = degrees[(bi + 1) % len(degrees)]
+            ivs = list(QUALITIES[deg.q])
+            if rng.random() < 0.25 * cx and 14 not in ivs:
+                ivs.append(14)
+            tones = set((st.key + deg.root + i) % 12 for i in ivs)
+            nxt_tones = set((st.key + nxt.root + i) % 12 for i in QUALITIES[nxt.q])
+            t0 = bi * bpb
+            end = t0 + bpb
+
+            def put(t, dur, p, v, keep=False):
+                room = end - t
+                if (p % 12) in nxt_tones or keep:
+                    room += 2.0
+                add(t, min(dur, room), p, v, False)
+
+            # low layer: long root / fifth notes
+            n_low = max(1, int(round(fp["low"] * fp["rate"] * mult * bar_s)))
+            for k in range(min(n_low, 3)):
+                rp = (st.key + deg.root) % 12
+                pcs = [rp, (rp + 7) % 12] if k else [rp]
+                p = lo_p + (pcs[rng.randrange(len(pcs))] - lo_p) % 12
+                while p > 50:
+                    p -= 12
+                put(t0 + k * bpb / max(1, n_low), fp["low_dur"] / beat_s * rng.uniform(0.8, 1.3), p,
+                    max(30, 50 + int(rng.uniform(-1, 1) * fp["spread"] * 0.6)), keep=True)
+            # flowing layer
+            gp = max(0.0, min(0.65, (fp["group"] - 1.4) * 0.5))
+            n_ev = max(2, int(round(fp["rate"] * mult * bar_s * (1 - fp["low"]) / (1.0 + gp))))
+            gaps = [rng.uniform(0.5, 1.5) for _ in range(n_ev)]
+            tot = sum(gaps)
+            tcur = 0.0
+            ladder = sorted(p for p in range(54, hi_p + 1) if p % 12 in tones)
+            if len(ladder) < 3:
+                continue
+            idx = prev_idx[0] if prev_idx[0] is not None else len(ladder) // 2
+            idx = min(idx, len(ladder) - 1)
+            for k in range(n_ev):
+                t = t0 + tcur / tot * bpb * 0.97
+                tcur += gaps[k]
+                go_up = rng.random() < fp["up"]
+                if rng.random() < fp["step"] * 0.6:
+                    cand = [q for q in range(ladder[idx] - 2, ladder[idx] + 3) if q != ladder[idx] and q % 12 in scale_pcs]
+                    p = cand[rng.randrange(len(cand))] if cand else ladder[idx]
+                    dur = fp["high_dur"] * 0.6
+                else:
+                    jump = rng.choice((1, 1, 1, 2, 2, 3))
+                    idx = max(0, min(len(ladder) - 1, idx + (jump if go_up else -jump)))
+                    if rng.random() < fp["high"] * 0.8:
+                        idx = max(idx, min(len(ladder) - 1, next((i for i, q in enumerate(ladder) if q >= 72), idx)))
+                    p = ladder[idx]
+                    dur = fp["high_dur"] if p >= 72 else fp["mid_dur"]
+                vel = int(54 + (6 if k == 0 else 0) + rng.uniform(-1, 1) * fp["spread"] - (4 if p >= 72 else 0))
+                put(t, dur / beat_s * rng.uniform(0.8, 1.9), p, max(28, vel))
+                if rng.random() < gp and idx + 1 < len(ladder):
+                    put(t + 0.05, dur / beat_s * rng.uniform(0.5, 1.1), ladder[idx - 1 if idx > 0 else idx + 1], max(28, vel - 8))
+            prev_idx[0] = idx
 
     elif mode == "Ballad":
         # slow ballad hands: low root in the left hand, a rolled chord on top, pedal-style long notes
@@ -597,7 +665,7 @@ def gen_track(st, cfg, degrees, rng, bpb, npb, final=False):
         elif mode == "Bass":
             notes.append(Note(fs, bpb * 0.98, base + ch.root, 78))
         else:
-            if mode == "Ballad":
+            if mode in ("Ballad", "Flow"):
                 notes.append(Note(fs, bpb * 0.98, base + ch.root - 12, 66))
             vel = {"Pad": 56, "Strings": 62}.get(mode, 68)
             for j, nn in enumerate(led_voicing(ch, False)):
@@ -871,6 +939,30 @@ def to_messages(sections, st, tracks, master=100):
     return msgs
 
 
+def _flow(name_scale, profile, bpm=62):
+    return dict(bpm=bpm, scale=name_scale, bars=8, bpb=4, npb=2, complexity=0.30, population=0.40,
+                swing=0.0, humanize=0.5, sevenths=False, flow=profile,
+                progs=[[0, 5, 3, 4], [0, 4, 5, 3], [0, 2, 3, 4], [5, 3, 0, 4]] if name_scale == "Major"
+                else [[0, 5, 2, 6], [0, 6, 5, 6], [0, 3, 5, 4], [5, 6, 0, 0]],
+                tracks=[("Flow", 0, 3, False), ("Pad", 89, 4, True), ("Bass", 32, 2, True),
+                        ("Chord", 0, 3, True), ("Arp", 0, 3, True), ("Drums", 0, 3, True)])
+
+
+PRESETS.update({
+    "Flowing Piano (average)": _flow("Major", {'rate': 4.42, 'low': 0.11, 'high': 0.21, 'low_dur': 2.65, 'mid_dur': 1.85, 'high_dur': 1.05, 'group': 1.96, 'step': 0.19, 'up': 0.59, 'lo': 41, 'hi': 82, 'spread': 5}),
+    "Flow 01 - Afternoon Shade": _flow("Major", {'rate': 4.37, 'low': 0.11, 'high': 0.2, 'low_dur': 2.48, 'mid_dur': 1.39, 'high_dur': 0.74, 'group': 1.7, 'step': 0.19, 'up': 0.64, 'lo': 42, 'hi': 85, 'spread': 6}),
+    "Flow 02 - Dew on Leaves": _flow("Minor", {'rate': 4.36, 'low': 0.14, 'high': 0.14, 'low_dur': 2.13, 'mid_dur': 1.79, 'high_dur': 1.15, 'group': 2.8, 'step': 0.22, 'up': 0.52, 'lo': 38, 'hi': 81, 'spread': 6}),
+    "Flow 03 - Fading Light": _flow("Major", {'rate': 3.8, 'low': 0.09, 'high': 0.25, 'low_dur': 3.0, 'mid_dur': 1.75, 'high_dur': 1.25, 'group': 1.7, 'step': 0.17, 'up': 0.6, 'lo': 42, 'hi': 82, 'spread': 5}),
+    "Flow 04 - First Light (Part 2)": _flow("Major", {'rate': 4.41, 'low': 0.12, 'high': 0.16, 'low_dur': 2.02, 'mid_dur': 1.86, 'high_dur': 1.0, 'group': 1.9, 'step': 0.19, 'up': 0.58, 'lo': 41, 'hi': 81, 'spread': 5}),
+    "Flow 05 - First Light": _flow("Major", {'rate': 4.83, 'low': 0.13, 'high': 0.17, 'low_dur': 2.0, 'mid_dur': 2.0, 'high_dur': 1.3, 'group': 2.0, 'step': 0.2, 'up': 0.6, 'lo': 41, 'hi': 79, 'spread': 5}),
+    "Flow 06 - Golden Canopy": _flow("Major", {'rate': 5.07, 'low': 0.09, 'high': 0.23, 'low_dur': 2.0, 'mid_dur': 1.56, 'high_dur': 0.77, 'group': 2.0, 'step': 0.16, 'up': 0.57, 'lo': 41, 'hi': 84, 'spread': 5}),
+    "Flow 07 - Last Birdsong": _flow("Minor", {'rate': 5.29, 'low': 0.14, 'high': 0.14, 'low_dur': 1.86, 'mid_dur': 1.45, 'high_dur': 0.84, 'group': 1.8, 'step': 0.14, 'up': 0.59, 'lo': 42, 'hi': 78, 'spread': 4}),
+    "Flow 08 - Mossy Stones": _flow("Major", {'rate': 4.6, 'low': 0.11, 'high': 0.24, 'low_dur': 1.51, 'mid_dur': 1.86, 'high_dur': 1.01, 'group': 2.1, 'step': 0.2, 'up': 0.55, 'lo': 43, 'hi': 86, 'spread': 5}),
+    "Flow 09 - Quiet Grove (4)": _flow("Major", {'rate': 3.34, 'low': 0.09, 'high': 0.32, 'low_dur': 5.54, 'mid_dur': 2.92, 'high_dur': 1.43, 'group': 1.6, 'step': 0.21, 'up': 0.68, 'lo': 41, 'hi': 88, 'spread': 6}),
+    "Flow 10 - Returning Birds": _flow("Major", {'rate': 4.11, 'low': 0.12, 'high': 0.24, 'low_dur': 3.91, 'mid_dur': 1.97, 'high_dur': 0.98, 'group': 2.0, 'step': 0.22, 'up': 0.54, 'lo': 40, 'hi': 81, 'spread': 5}),
+})
+
+
 # pad every preset with a 7th track (Strings, muted until you switch it on)
 for _p in PRESETS.values():
     while len(_p["tracks"]) < NUM_TRACKS:
@@ -1032,3 +1124,58 @@ def import_midi_chords(data, max_bars=32):
     first = next((c for c in out if c), (key, "" if mode == "Major" else "m"))
     out = [c or first for c in out]
     return dict(chords=out, key=key, scale=mode, bpb=bpb, tempo=m["tempo"], bars=bars)
+
+
+# ---- "Flow" piano: a style profile learned from a reference MIDI file ------------------------
+
+DEFAULT_FLOW = dict(rate=4.4, low=0.11, high=0.20, low_dur=2.4, mid_dur=1.8, high_dur=1.0, group=1.9,
+                    step=0.19, up=0.58, lo=38, hi=88, spread=7)
+
+
+def _pct(vals, q):
+    v = sorted(vals)
+    return v[min(len(v) - 1, max(0, int(round(q * (len(v) - 1)))))]
+
+
+def learn_profile(data):
+    """Measure the feel of a piano MIDI file (density, note lengths, layers, register, motion).
+    Returns (profile dict, key 0-11, 'Major'/'Minor')."""
+    m = read_midi_notes(data)
+    n = m["notes"]
+    if len(n) < 20:
+        raise ValueError("Too few notes to learn from (need at least 20).")
+    sp = 60.0 / m["tempo"]
+    T = max(s_ + d for s_, d, p, v in n) * sp
+    pit = [p for s_, d, p, v in n]
+
+    def layer(a, b):
+        q = [d * sp for s_, d, p, v in n if a <= p < b]
+        return len(q) / float(len(n)), (S_median(q) if q else 1.5)
+
+    lo_f, lo_d = layer(0, 48)
+    _, mi_d = layer(48, 72)
+    hi_f, hi_d = layer(72, 128)
+    by = {}
+    for s_, d, p, v in n:
+        by.setdefault(round(s_, 1), []).append(p)
+    groups = [len(x) for x in by.values()]
+    seq = [max(x) for _, x in sorted(by.items())]
+    iv = [b - a for a, b in zip(seq, seq[1:])]
+    step = sum(1 for i in iv if abs(i) <= 2) / float(max(1, len(iv)))
+    up = sum(1 for i in iv if i > 0) / float(max(1, len(iv)))
+    vels = [v for s_, d, p, v in n]
+    mv = sum(vels) / float(len(vels))
+    spread = (sum((v - mv) ** 2 for v in vels) / float(len(vels))) ** 0.5
+    key, mode = detect_key(n)
+    prof = dict(rate=round(min(8.0, max(0.5, len(n) / T)), 2), low=round(lo_f, 2), high=round(hi_f, 2),
+                low_dur=round(min(8.0, max(0.5, lo_d)), 2), mid_dur=round(min(6.0, max(0.3, mi_d)), 2),
+                high_dur=round(min(4.0, max(0.2, hi_d)), 2), group=round(sum(groups) / float(len(groups)), 1),
+                step=round(step, 2), up=round(up, 2), lo=_pct(pit, 0.03), hi=_pct(pit, 0.97),
+                spread=int(max(4, min(12, spread * 0.6))))
+    return prof, key, mode
+
+
+def S_median(v):
+    v = sorted(v)
+    k = len(v)
+    return v[k // 2] if k % 2 else (v[k // 2 - 1] + v[k // 2]) / 2.0

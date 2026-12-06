@@ -157,6 +157,7 @@ class App:
         self.play_full = False
         self.active = "Calm Piano"
         self.sel = 0
+        self.flow_profile = None
         self.undo, self.redo = [], []
         self.tl_z, self.tl_off = 1.0, 0.0
         self.vdrag = None
@@ -254,7 +255,7 @@ class App:
         platforms = [n for n, p in engine.PRESETS.items() if p.get("platform")]
         moods = [n for n, p in engine.PRESETS.items() if p.get("mood")]
         ttk.Label(top, text="Style").pack(side="left")
-        pc = ttk.Combobox(top, textvariable=self.preset, values=styles, state="readonly", width=14)
+        pc = ttk.Combobox(top, textvariable=self.preset, values=styles, state="readonly", width=28)
         pc.pack(side="left", padx=(6, 12))
         pc.bind("<<ComboboxSelected>>", lambda e: self.pick_style())
         ttk.Label(top, text="Mood").pack(side="left")
@@ -359,6 +360,7 @@ class App:
         ttk.Button(prow, text="Import MIDI chords", command=self.import_midi).pack(side="left")
         ttk.Button(prow, text="MIDI Library...", command=self.open_library).pack(side="left", padx=6)
         ttk.Button(prow, text="Chord Tree...", command=self.open_tree).pack(side="left")
+        ttk.Button(prow, text="Learn from MIDI...", command=self.learn_midi).pack(side="left", padx=6)
 
         ttk.Button(btns, text="GO", style="Go.TButton", command=self.go, width=14).pack(fill="x")
         ttk.Button(btns, text="Gen Chords", command=self.gen_chords).pack(fill="x", pady=(6, 0))
@@ -481,7 +483,7 @@ class App:
             bpb=geti(self.bpb, 4), npb=geti(self.npb, 2),
             complexity=float(self.cx.get()), population=float(self.pop.get()),
             swing=float(self.swing.get()), humanize=float(self.human.get()),
-            sevenths=self.ext.get() != "Triads", progs=self.cur_progs)
+            sevenths=self.ext.get() != "Triads", progs=self.cur_progs, flow=self.flow_profile)
 
     def sync_track(self, i):
         cfg, v = self.tracks[i], self.tv[i]
@@ -519,6 +521,7 @@ class App:
         pr = engine.PRESETS[name]
         self.active = name
         self.cur_progs = pr.get("progs")
+        self.flow_profile = pr.get("flow")
         if pr.get("length"):
             self.length.set("%d min" % pr["length"])
         self.scale.set(pr["scale"])
@@ -1628,6 +1631,35 @@ class App:
         self.status.config(text="Loaded %d notes from %s into track %d" % (len(new), os.path.basename(path), self.sel + 1))
         self.redraw()
         self.restart_if_playing()
+
+    def learn_midi(self):
+        if self.current() is None:
+            return
+        path = filedialog.askopenfilename(title="Choose a piano MIDI file to learn the style from",
+                                          filetypes=[("MIDI files", "*.mid *.midi"), ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            with open(path, "rb") as f:
+                prof, key, mode = engine.learn_profile(f.read())
+        except Exception as ex:
+            messagebox.showerror("Learn from MIDI", "Could not learn from this file.\n\n%s" % ex)
+            return
+        self.flow_profile = prof
+        self.cur_progs = None
+        self.key.set(engine.NOTE_NAMES[key])
+        self.scale.set(mode)
+        v = self.tv[0]
+        v["mode"].set("Flow")
+        v["inst"].set("Acoustic Piano")
+        v["mute"].set(False)
+        for i in range(1, engine.NUM_TRACKS):
+            self.tv[i]["mute"].set(True)
+        for i in range(engine.NUM_TRACKS):
+            self.sync_track(i)
+        self.go()
+        self.status.config(text="Learned from %s: %.1f notes/sec, notes last ~%.1f s. Press GO for new variations." % (
+            os.path.basename(path), prof["rate"], prof["mid_dur"]))
 
     def open_tree(self):
         t = getattr(self, "tree_win", None)
