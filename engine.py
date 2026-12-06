@@ -35,7 +35,7 @@ PROGRESSIONS = {
     "Dorian": _DORIAN, "Lydian": _LYDIAN,
 }
 
-MODES = ["Melody", "Arp", "Chord", "Rhythm", "Pad", "Strings", "Bass", "Drums"]
+MODES = ["Melody", "Arp", "Chord", "Ballad", "Rhythm", "Pad", "Strings", "Bass", "Drums"]
 
 # General MIDI sounds that suit relaxing music (name -> 0-based program).
 INSTRUMENTS = {
@@ -67,6 +67,12 @@ PRESETS = {
         swing=0.5, humanize=0.6, sevenths=True,
         tracks=[("Melody", 0, 4, False), ("Rhythm", 4, 3, False), ("Bass", 33, 2, False),
                 ("Pad", 89, 4, True), ("Chord", 4, 3, True), ("Drums", 0, 3, False)]),
+    "Slow Ballad Hands": dict(
+        bpm=60, scale="Minor", bars=8, bpb=4, npb=2, complexity=0.20, population=0.25,
+        swing=0.0, humanize=0.6, sevenths=False,
+        progs=[[0, 6, 5, 4], [0, 5, 3, 4], [0, 3, 6, 4], [0, 2, 5, 6]],
+        tracks=[("Ballad", 0, 3, False), ("Melody", 0, 4, True), ("Pad", 89, 4, False),
+                ("Bass", 32, 2, True), ("Arp", 0, 3, True), ("Drums", 0, 3, True)]),
     "Sleep Ambient": dict(
         bpm=50, scale="Lydian", bars=8, bpb=4, npb=2, complexity=0.10, population=0.12,
         swing=0.0, humanize=0.5, sevenths=False,
@@ -492,6 +498,24 @@ def gen_track(st, cfg, degrees, rng, bpb, npb, final=False):
                 for j, nn in enumerate(ch + [base + deg.root - 12]):
                     add(tm(bi, h) + j * 0.05, dur, nn, 56)
 
+    elif mode == "Ballad":
+        # slow ballad hands: low root in the left hand, a rolled chord on top, pedal-style long notes
+        for bi, deg in enumerate(degrees):
+            rh = led_voicing(deg, False)
+            root = base + deg.root - 12
+            while root < base - 26:
+                root += 12
+            add(bi * bpb, bpb * 0.98, root, 54, True)
+            if rng.random() < 0.25 + 0.5 * pop:
+                add(bi * bpb + bpb / 2.0, bpb * 0.48, root + 7, 40, True)
+            for j, nn in enumerate(rh):
+                add(bi * bpb + j * 0.035, bpb * 0.98 - j * 0.035, nn, 62 - 2 * j)
+            if rng.random() < 0.20 + 0.45 * pop:
+                for j, nn in enumerate(rh[-2:]):
+                    add(bi * bpb + bpb / 2.0 + j * 0.03, bpb * 0.46, nn, 44)
+            if rng.random() < 0.15 + 0.35 * cx:
+                add(bi * bpb + bpb * 0.75, bpb * 0.24, rh[-1] + 12 if rh[-1] + 12 <= base + 30 else rh[-1], 40)
+
     elif mode == "Rhythm":
         for bi, deg in enumerate(degrees):
             ch = led_voicing(deg)
@@ -573,6 +597,8 @@ def gen_track(st, cfg, degrees, rng, bpb, npb, final=False):
         elif mode == "Bass":
             notes.append(Note(fs, bpb * 0.98, base + ch.root, 78))
         else:
+            if mode == "Ballad":
+                notes.append(Note(fs, bpb * 0.98, base + ch.root - 12, 66))
             vel = {"Pad": 56, "Strings": 62}.get(mode, 68)
             for j, nn in enumerate(led_voicing(ch, False)):
                 notes.append(Note(fs + (0.03 * j if mode in ("Arp", "Chord", "Rhythm") else 0.0),

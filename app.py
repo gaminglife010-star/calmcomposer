@@ -15,6 +15,7 @@ import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
+import chordtree
 import engine
 
 BG = "#0d0d0d"
@@ -240,9 +241,6 @@ class App:
         menu.add_command(label="This section (MIDI)", command=lambda: self.export(False))
         menu.add_command(label="Whole song A-F (MIDI)", command=lambda: self.export(True))
         menu.add_command(label="Full track (MIDI)", command=self.export_full)
-        menu.add_separator()
-        menu.add_command(label="Audio WAV - this section", command=lambda: self.export_audio(False))
-        menu.add_command(label="Audio WAV - full track", command=lambda: self.export_audio(True))
         mb.config(menu=menu)
         mb.pack(side="left", padx=(0, 8))
         tk.Button(rf, text="Library", command=self.open_library, bg=FIELD, fg=FG, relief="flat", bd=0,
@@ -360,6 +358,7 @@ class App:
         ttk.Button(prow, text="Apply chords", command=self.apply_progression).pack(side="left", padx=6)
         ttk.Button(prow, text="Import MIDI chords", command=self.import_midi).pack(side="left")
         ttk.Button(prow, text="MIDI Library...", command=self.open_library).pack(side="left", padx=6)
+        ttk.Button(prow, text="Chord Tree...", command=self.open_tree).pack(side="left")
 
         ttk.Button(btns, text="GO", style="Go.TButton", command=self.go, width=14).pack(fill="x")
         ttk.Button(btns, text="Gen Chords", command=self.gen_chords).pack(fill="x", pady=(6, 0))
@@ -869,62 +868,6 @@ class App:
         with open(path, "wb") as f:
             f.write(engine.to_midi(self.full, self.settings(), self.tracks, self.main_vol.get()))
         self.status.config(text="Saved: " + path)
-
-    # ---- audio export (WAV, no DAW needed) -----------------------------------------------
-    def export_audio(self, full):
-        try:
-            import audio
-        except Exception as ex:
-            messagebox.showerror("Audio export", "Audio export could not start:\n%s\n\nMake sure audio.py is in your "
-                                 "GitHub repo and build.yml installs numpy (see README), then rebuild." % ex)
-            return
-        if getattr(self, "aud_busy", False):
-            self.status.config(text="Audio is still rendering...")
-            return
-        if full:
-            if not self.ensure_full():
-                return
-            secs = list(self.full)
-            tag = "%dmin" % self.minutes()
-        else:
-            if self.current() is None:
-                return
-            secs = [self.current()]
-            tag = "section%s" % "ABCDEF"[self.cur]
-        for i in range(engine.NUM_TRACKS):
-            self.sync_track(i)
-        st = self.settings()
-        name = "%s_%s_%s.wav" % (self.active.replace(" + ", "_").replace(" ", "_"), self.key.get().replace("#", "s"), tag)
-        path = filedialog.asksaveasfilename(defaultextension=".wav", initialfile=name,
-                                            filetypes=[("WAV audio", "*.wav")])
-        if not path:
-            return
-        self.aud_busy, self.aud_state = True, [0.0, None, None]
-        tracks = copy.deepcopy(self.tracks)
-        master = self.main_vol.get()
-
-        def work():
-            try:
-                audio.render(secs, st, tracks, master, path, lambda f: self.aud_state.__setitem__(0, f))
-                self.aud_state[1] = "Saved: " + path
-            except Exception as ex:
-                self.aud_state[2] = str(ex)
-
-        threading.Thread(target=work, daemon=True).start()
-        self._poll_audio()
-
-    def _poll_audio(self):
-        f, ok, err = self.aud_state
-        if err:
-            self.aud_busy = False
-            self.status.config(text="Audio export failed")
-            messagebox.showerror("Audio export", err)
-        elif ok:
-            self.aud_busy = False
-            self.status.config(text=ok)
-        else:
-            self.status.config(text="Rendering audio... %d%%" % int(f * 100))
-            self.root.after(300, self._poll_audio)
 
     # ---- export ------------------------------------------------------------------------
     def export(self, whole_song):
@@ -1685,6 +1628,13 @@ class App:
         self.status.config(text="Loaded %d notes from %s into track %d" % (len(new), os.path.basename(path), self.sel + 1))
         self.redraw()
         self.restart_if_playing()
+
+    def open_tree(self):
+        t = getattr(self, "tree_win", None)
+        if t is not None and t.alive:
+            t.win.lift()
+            return
+        self.tree_win = chordtree.ChordTree(self)
 
     def import_midi(self):
         if self.current() is None:
