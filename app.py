@@ -37,7 +37,8 @@ CFG_PATH = os.path.join(os.path.dirname(os.path.abspath(sys.executable if getatt
                         "calmcomposer_library.txt")   # saved next to the program, not in your user profile
 CHORD_H = 34
 TL_CH = 70
-TL_COLORS = {"Intro": "#1b5aa8", "A": "#2680e8", "A2": "#3a90f0", "B": "#1f6fcf", "B2": "#2f86e0", "Outro": "#174a8a"}
+TL_COLORS = {"Dev": "#2f86e0", "C": "#2a78d6", "Peak": "#3d9bff", "Release": "#2b7fdc", "Break": "#164a85",
+             "Reprise": "#2680e8", "Intro": "#1b5aa8", "A": "#2680e8", "A2": "#3a90f0", "B": "#1f6fcf", "B2": "#2f86e0", "Outro": "#174a8a"}
 TL_SHORT = {"Intro": "Intro", "A": "Theme", "A2": "Var", "B": "Contrast", "B2": "Var", "Outro": "Outro"}
 LEFT_W = 410
 DRUM_ROWS = [42, 38, 36]   # hat (top), snare, kick (bottom)
@@ -170,6 +171,7 @@ class App:
         self.preset = tk.StringVar(value="Calm Piano")
         self.mood = tk.StringVar(value="")
         self.layers = tk.StringVar(value="Preset")
+        self.structure = tk.StringVar(value="Story")
         self.notes_mode = tk.StringVar(value="Normal")
         self.platform = tk.StringVar(value="")
         self.length = tk.StringVar(value="3 min")
@@ -318,13 +320,18 @@ class App:
         nc = ttk.Combobox(top, textvariable=self.notes_mode, values=["Normal", "Clean"], state="readonly", width=7)
         nc.pack(side="left")
         nc.bind("<<ComboboxSelected>>", lambda e: self.on_notes_mode())
-        ttk.Label(top, text="Length").pack(side="left", padx=(16, 4))
-        ttk.Combobox(top, textvariable=self.length, values=["3 min", "5 min", "10 min", "30 min", "60 min", "120 min"],
+        top2 = ttk.Frame(root, padding=(10, 0, 10, 6))
+        top2.pack(side="top", fill="x")
+        ttk.Label(top2, text="Length").pack(side="left", padx=(0, 4))
+        ttk.Combobox(top2, textvariable=self.length, values=["3 min", "5 min", "7 min", "10 min", "30 min", "60 min", "120 min"],
                      state="readonly", width=8).pack(side="left")
-        ttk.Button(top, text="Build full track", command=self.build_full).pack(side="left", padx=(10, 4))
-        ttk.Button(top, text="Play / Stop full", command=self.toggle_full).pack(side="left", padx=4)
-        ttk.Button(top, text="Timeline", command=self.toggle_tl).pack(side="left", padx=4)
-        self.full_info = tk.Label(top, text="", bg=PANEL, fg=MUTED, anchor="w")
+        ttk.Label(top2, text="Structure").pack(side="left", padx=(12, 4))
+        ttk.Combobox(top2, textvariable=self.structure, values=["Story", "Auto"], state="readonly",
+                     width=6).pack(side="left")
+        ttk.Button(top2, text="Build full track", command=self.build_full).pack(side="left", padx=(10, 4))
+        ttk.Button(top2, text="Play / Stop full", command=self.toggle_full).pack(side="left", padx=4)
+        ttk.Button(top2, text="Timeline", command=self.toggle_tl).pack(side="left", padx=4)
+        self.full_info = tk.Label(top2, text="", bg=PANEL, fg=MUTED, anchor="w")
         self.full_info.pack(side="left", padx=10)
 
         # bottom panel (packed before the middle so it is never cut off)
@@ -450,7 +457,7 @@ class App:
         self.tl_sb.pack(side="left", fill="x", expand=True, padx=(KEY_W, 4), pady=2)
         self.roll = tk.Canvas(right, bg=BG, highlightthickness=0, height=200)
         self.roll.pack(side="top", fill="both", expand=True)
-        self.roll.config(height=230)
+        self.roll.config(height=120)
         self.roll.bind("<Button-1>", self.roll_click)
         vbar = tk.Frame(right, bg=PANEL)
         vbar.pack(side="top", fill="x")
@@ -950,7 +957,8 @@ class App:
             self.sync_track(i)
         st = self.settings()
         self.full, self.full_parts = engine.build_arrangement(
-            st, self.tracks, self.minutes() * 60, sec.chords, sec.seed)
+            st, self.tracks, self.minutes() * 60, sec.chords, sec.seed,
+            story=(self.structure.get() == "Story"))
         self.full_bpm = st.bpm
         total = self.full_parts[-1][4]
         self.full_info.config(text="Full track %s  -  %d sections (your chords are the Theme)" %

@@ -814,7 +814,7 @@ def arc_density(p):
     return 1.0 - 0.5 * _smooth((p - 0.65) / 0.35)
 
 
-def _arc(sec, tracks, start_beat, total_beats):
+def _arc(sec, tracks, start_beat, total_beats, dens=None):
     """Thin the busy tracks bar by bar following arc_density. Held chords always stay;
     at low density only beats 1 and 3 remain, at medium density only the on-beats."""
     bpb = sec.bpb
@@ -827,7 +827,7 @@ def _arc(sec, tracks, start_beat, total_beats):
                 out.append(n)
                 continue
             bar = int(n.start // bpb)
-            d = arc_density((start_beat + bar * bpb) / float(total_beats))
+            d = dens(bar) if dens else arc_density((start_beat + bar * bpb) / float(total_beats))
             pos = n.start - bar * bpb
             on_beat = abs(pos - round(pos)) < 0.06
             half = abs(pos / 2.0 - round(pos / 2.0)) < 0.03
@@ -876,7 +876,121 @@ def vary_chords(chords, rng):
     return out
 
 
-def build_arrangement(st, tracks, target_sec, home, base_seed):
+# ---- "Story" structure: sections with jobs, sized in whole 4-bar phrases --------------------
+# (label, kind, weight) - weights follow the research plans for 3 / 5 / 7 / 10 minutes
+STORY_PLANS = {
+    3: [("Intro", "Intro", 5), ("Main A", "A", 8), ("Development A", "Dev", 8), ("Main B", "B", 8),
+        ("Emotional peak", "Peak", 8), ("Breakdown", "Break", 5), ("Outro", "Outro", 5)],
+    5: [("Intro", "Intro", 8), ("Main A", "A", 10), ("Development A", "Dev", 10), ("Main B", "B", 10),
+        ("Emotional peak", "Peak", 13), ("Breakdown", "Break", 10), ("Main A reprise", "Reprise", 10),
+        ("Outro", "Outro", 4)],
+    7: [("Intro", "Intro", 10), ("Main A", "A", 10), ("Development A", "Dev", 10), ("Main B", "B", 10),
+        ("Emotional build", "Peak", 13), ("Main C", "C", 13), ("Breakdown", "Break", 13),
+        ("Main A reprise", "Reprise", 15), ("Outro", "Outro", 11)],
+    10: [("Intro", "Intro", 10), ("Main A", "A", 13), ("Development A", "Dev", 11), ("Main B", "B", 11),
+         ("Development B", "Dev", 11), ("Emotional peak", "Peak", 11), ("Breakdown", "Break", 11),
+         ("Main C", "C", 11), ("Development C", "Dev", 13), ("Emotional release", "Release", 12),
+         ("Main A reprise", "Reprise", 17), ("Outro", "Outro", 18)],
+}
+STORY_DROP = {   # instrument roles that rest in each part
+    "Intro": ("Melody", "Arp", "Rhythm", "Drums", "Chord", "Strings"),
+    "A": ("Chord", "Strings", "Drums", "Rhythm"),
+    "Dev": ("Drums",),
+    "B": ("Drums",),
+    "C": ("Drums",),
+    "Peak": (),
+    "Release": ("Drums", "Rhythm"),
+    "Break": ("Rhythm", "Drums", "Bass", "Chord", "Strings", "Arp"),
+    "Reprise": ("Strings", "Drums"),
+    "Outro": ("Rhythm", "Drums"),
+}
+STORY_DENS = {"Intro": 0.5, "A": 0.85, "Dev": 0.9, "B": 0.9, "C": 0.9, "Peak": 1.0, "Release": 0.7,
+              "Break": 0.5, "Reprise": 0.85, "Outro": 0.5}
+STORY_VEL = {"Intro": (0.6, 1.0), "Peak": (1.1, 1.1), "Break": (0.85, 0.85), "Outro": (1.0, 0.8)}
+
+
+def story_sizes(plan, total_bars):
+    wsum = float(sum(w for _, _, w in plan))
+    raw = [w / wsum * total_bars for _, _, w in plan]
+    mins = [8 if k == "Outro" else 4 for _, k, _ in plan]
+    bars = [max(m, 4 * int(round(r / 4.0))) for r, m in zip(raw, mins)]
+    for _ in range(40):
+        diff = total_bars - sum(bars)
+        if diff >= 2:
+            j = max(range(len(bars)), key=lambda i: raw[i] - bars[i])
+            bars[j] += 4
+        elif diff <= -2:
+            cand = [i for i in range(len(bars)) if bars[i] - 4 >= mins[i]]
+            if not cand:
+                break
+            j = max(cand, key=lambda i: bars[i] - raw[i])
+            bars[j] -= 4
+        else:
+            break
+    return bars
+
+
+def build_story(st, tracks, target_sec, home, base_seed):
+    rng = random.Random(base_seed * 31 + 11)
+    bar_sec = st.bpb * 60.0 / st.bpm
+    total_bars = max(16, int(round(target_sec / bar_sec)))
+    minutes = target_sec / 60.0
+    key = 3 if minutes <= 4 else 5 if minutes <= 6 else 7 if minutes <= 8.5 else 10
+    plan = STORY_PLANS[key]
+    sizes = story_sizes(plan, total_bars)
+    sec_bars = len(home) if home else 8
+    tonic = degree_chord(st, 0, st.sevenths)
+    home_key = tuple(home[:4])
+    alts = []
+    for pr in (st.progs or PROGRESSIONS[st.scale]):
+        cand = [degree_chord(st, pr[i % len(pr)], st.sevenths) for i in range(sec_bars)]
+        cand[-1] = tonic
+        if tuple(cand[:4]) != home_key and cand not in alts:
+            alts.append(cand)
+    rng.shuffle(alts)
+    if not alts:
+        alts = [gen_chords(st, rng, sec_bars)]
+
+    def cycle(chords, n):
+        return [chords[i % len(chords)] for i in range(n)]
+
+    sections, parts, acc = [], [], 0.0
+    nb = 0
+    for k, ((label, kind, _w), b) in enumerate(zip(plan, sizes)):
+        if kind in ("B", "C"):
+            chords = cycle(alts[nb % len(alts)], b)
+            nb += 1
+        elif kind in ("Dev", "Peak"):
+            chords = vary_chords(cycle(home, b), rng)
+        else:
+            chords = cycle(home, b)
+        if kind == "Outro":
+            chords[-1] = tonic
+            if len(chords) > 1:
+                chords[-2] = Chord(7, "")
+        if kind in ("A", "Reprise"):
+            seed, var = base_seed, 0                       # the main melody comes back unchanged
+        else:
+            seed, var = base_seed + 101 * (k + 1), k
+        wave = 0.9 + 0.2 * (0.5 + 0.5 * math.sin(2 * math.pi * k / 7.0))
+        stk = replace(st, population=max(0.05, min(1.0, st.population * wave)))
+        sec = generate_section(stk, tracks, seed, chords, var=var, final=(kind == "Outro"))
+        _thin(sec, stk, tracks, STORY_DROP[kind])
+        if kind in STORY_VEL:
+            f0, f1 = STORY_VEL[kind]
+            _ramp(sec, f0, f1)
+        d0 = STORY_DENS[kind]
+        _arc(sec, tracks, 0, 1, dens=lambda bar, d0=d0: d0)
+        sections.append(sec)
+        span = b * bar_sec
+        parts.append((label, kind, b, acc, acc + span))
+        acc += span
+    return sections, parts
+
+
+def build_arrangement(st, tracks, target_sec, home, base_seed, story=False):
+    if story and target_sec <= 12 * 60:
+        return build_story(st, tracks, target_sec, home, base_seed)
     """Turn one idea into a full track of about target_sec seconds:
     Intro -> Theme / Contrast sections -> Outro.  The Theme is your chords; Contrast parts
     rotate through other progressions; repeats get new chord colours, new voicings and
