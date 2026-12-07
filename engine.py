@@ -212,6 +212,7 @@ class Settings:
     sevenths: bool = False
     flow: object = None    # style profile for the Flow piano mode
     vel_shift: int = 0     # preset-wide velocity offset (softer / stronger)
+    clean: bool = False    # only real chord notes (no passing / colour tones)
     progs: object = None   # optional list of progressions (a mood overrides the default)
 
 
@@ -348,6 +349,25 @@ def audible(tracks):
     return [(t.solo if solos else not t.mute) for t in tracks]
 
 
+def _clean_notes(notes, st, degrees, bpb):
+    """Clean mode: move every note that is not a note of its bar's chord to the nearest chord note."""
+    seen, out = set(), []
+    for n in notes:
+        ch = degrees[int(n.start // bpb) % len(degrees)]
+        tones = {(st.key + ch.root + i) % 12 for i in QUALITIES[ch.q]}
+        if n.pitch % 12 not in tones:
+            for d in (1, -1, 2, -2, 3, -3):
+                if (n.pitch + d) % 12 in tones:
+                    n.pitch += d
+                    break
+        k = (round(n.start, 4), n.pitch)
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(n)
+    return out
+
+
 BREATH_MODES = ("Flow", "Melody", "Arp", "Rhythm", "Ballad")
 
 
@@ -380,6 +400,8 @@ ROLE_VEL = {"Pad": (25, 36, 48), "Strings": (25, 38, 50), "Chord": (36, 46, 58),
 def gen_track(st, cfg, degrees, rng, bpb, npb, final=False):
     notes = _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final)
     notes = _breathe(notes, cfg, len(degrees), bpb, final, random.Random(rng.random()))
+    if getattr(st, "clean", False) and cfg.mode != "Drums":
+        notes = _clean_notes(notes, st, degrees, bpb)
     r = ROLE_VEL.get(cfg.mode)
     if not r or not notes:
         return notes

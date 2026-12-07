@@ -170,6 +170,7 @@ class App:
         self.preset = tk.StringVar(value="Calm Piano")
         self.mood = tk.StringVar(value="")
         self.layers = tk.StringVar(value="Preset")
+        self.notes_mode = tk.StringVar(value="Normal")
         self.platform = tk.StringVar(value="")
         self.length = tk.StringVar(value="3 min")
         self.full = None
@@ -313,6 +314,10 @@ class App:
         lc = ttk.Combobox(top, textvariable=self.layers, values=["Preset", "Full", "Minimal"], state="readonly", width=8)
         lc.pack(side="left")
         lc.bind("<<ComboboxSelected>>", lambda e: self.apply_layers())
+        ttk.Label(top, text="Notes").pack(side="left", padx=(16, 4))
+        nc = ttk.Combobox(top, textvariable=self.notes_mode, values=["Normal", "Clean"], state="readonly", width=7)
+        nc.pack(side="left")
+        nc.bind("<<ComboboxSelected>>", lambda e: self.on_notes_mode())
         ttk.Label(top, text="Length").pack(side="left", padx=(16, 4))
         ttk.Combobox(top, textvariable=self.length, values=["3 min", "5 min", "10 min", "30 min", "60 min", "120 min"],
                      state="readonly", width=8).pack(side="left")
@@ -521,7 +526,7 @@ class App:
             bpb=geti(self.bpb, 4), npb=geti(self.npb, 2),
             complexity=float(self.cx.get()), population=float(self.pop.get()),
             swing=float(self.swing.get()), humanize=float(self.human.get()),
-            sevenths=self.ext.get() != "Triads", progs=self.cur_progs, flow=self.flow_profile, vel_shift=self.vel_shift)
+            sevenths=self.ext.get() != "Triads", progs=self.cur_progs, flow=self.flow_profile, vel_shift=self.vel_shift, clean=(self.notes_mode.get() == "Clean"))
 
     def sync_track(self, i):
         cfg, v = self.tracks[i], self.tv[i]
@@ -535,6 +540,21 @@ class App:
         cfg.pan = int(float(v["pan"].get()))
         cfg.mute = bool(v["mute"].get())
         cfg.solo = bool(v["solo"].get())
+
+    def on_notes_mode(self):
+        # same seeds, so you can compare Normal and Clean directly
+        self.full = None
+        self.full_parts = []
+        self.full_info.config(text="")
+        for i in range(engine.NUM_TRACKS):
+            self.sync_track(i)
+        st = self.settings()
+        for k, sec in enumerate(self.sections):
+            if sec is not None:
+                self.sections[k] = engine.regenerate(sec, st, self.tracks)
+        self.redraw()
+        self.restart_if_playing()
+        self.status.config(text="Notes: %s (press Build full track again for the long version)" % self.notes_mode.get())
 
     def apply_layers(self, redo=True):
         mode = self.layers.get()
