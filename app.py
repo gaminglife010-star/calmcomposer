@@ -32,11 +32,11 @@ DIM = "#454545"
 RULER = 22
 LANE = 52
 KEY_W = 40
-VEL_H = 72
+VEL_H = 84
 CFG_PATH = os.path.join(os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__)),
                         "calmcomposer_library.txt")   # saved next to the program, not in your user profile
 CHORD_H = 34
-TL_CH = 88
+TL_CH = 70
 TL_COLORS = {"Intro": "#1b5aa8", "A": "#2680e8", "A2": "#3a90f0", "B": "#1f6fcf", "B2": "#2f86e0", "Outro": "#174a8a"}
 TL_SHORT = {"Intro": "Intro", "A": "Theme", "A2": "Var", "B": "Contrast", "B2": "Var", "Outro": "Outro"}
 LEFT_W = 410
@@ -129,6 +129,7 @@ class App:
         self._vars()
         self._build()
         self.apply_preset("Calm Piano")
+        root.after(400, self.redraw)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.tick()
 
@@ -146,7 +147,7 @@ class App:
         s.map("TCheckbutton", background=[("active", PANEL)])
         s.configure("TButton", padding=5, background=FIELD, foreground=FG)
         s.map("TButton", background=[("active", SEL)])
-        s.configure("Go.TButton", font=("Segoe UI", 14, "bold"), padding=12,
+        s.configure("Go.TButton", font=("Segoe UI", 14, "bold"), padding=8,
                     background="#2680e8", foreground="#ffffff")
         s.map("Go.TButton", background=[("active", "#3a90f5")])
         s.configure("Small.TButton", padding=1)
@@ -177,6 +178,7 @@ class App:
         self.active = "Calm Piano"
         self.sel = 0
         self.flow_profile = None
+        self.vel_shift = 0
         self.undo, self.redo = [], []
         self.tl_z, self.tl_off = 1.0, 0.0
         self.vdrag = None
@@ -305,17 +307,13 @@ class App:
                            activebackground=SEL, activeforeground=FG, relief="flat",
                            highlightthickness=0).pack(side="left", padx=1)
         ttk.Checkbutton(top, text="Song mode (play A to F)", variable=self.song_mode).pack(side="left", padx=(14, 0))
-
-        # release bar: platform preset, target length, full track
-        rel = ttk.Frame(root, padding=(10, 0, 10, 8))
-        rel.pack(side="top", fill="x")
-        ttk.Label(rel, text="Full track").pack(side="left")
-        ttk.Label(rel, text="Length").pack(side="left", padx=(12, 4))
-        ttk.Combobox(rel, textvariable=self.length, values=["3 min", "5 min", "10 min", "30 min", "60 min", "120 min"],
+        ttk.Label(top, text="Length").pack(side="left", padx=(24, 4))
+        ttk.Combobox(top, textvariable=self.length, values=["3 min", "5 min", "10 min", "30 min", "60 min", "120 min"],
                      state="readonly", width=8).pack(side="left")
-        ttk.Button(rel, text="Build full track", command=self.build_full).pack(side="left", padx=(12, 4))
-        ttk.Button(rel, text="Play / Stop full", command=self.toggle_full).pack(side="left", padx=4)
-        self.full_info = tk.Label(rel, text="", bg=PANEL, fg=MUTED, anchor="w")
+        ttk.Button(top, text="Build full track", command=self.build_full).pack(side="left", padx=(10, 4))
+        ttk.Button(top, text="Play / Stop full", command=self.toggle_full).pack(side="left", padx=4)
+        ttk.Button(top, text="Timeline", command=self.toggle_tl).pack(side="left", padx=4)
+        self.full_info = tk.Label(top, text="", bg=PANEL, fg=MUTED, anchor="w")
         self.full_info.pack(side="left", padx=10)
 
         # bottom panel (packed before the middle so it is never cut off)
@@ -323,19 +321,19 @@ class App:
         sbar.pack(side="bottom", fill="x")
         self.status = tk.Label(sbar, text="Ready", bg=BG2, fg=MUTED, anchor="w", padx=12, pady=3)
         self.status.pack(side="left", fill="x", expand=True)
-        bot = ttk.Frame(root, padding=10)
+        bot = ttk.Frame(root, padding=(10, 6))
         bot.pack(side="bottom", fill="x")
         ctl = ttk.Frame(bot)
         ctl.pack(side="left", fill="x", expand=True)
         btns = ttk.Frame(bot)
         btns.pack(side="right", padx=(10, 0))
 
-        def fld(parent, label, make):
+        def inl(parent, label, make, padx=(0, 12)):
             f = ttk.Frame(parent)
-            ttk.Label(f, text=label).pack(anchor="w")
+            ttk.Label(f, text=label).pack(side="left", padx=(0, 4))
             w = make(f)
-            w.pack(fill="x")
-            f.pack(side="left", padx=6)
+            w.pack(side="left")
+            f.pack(side="left", padx=padx)
             return w
 
         def combo(var, values, width, handler):
@@ -347,58 +345,55 @@ class App:
 
         def slider(var):
             def make(f):
-                sc = ttk.Scale(f, from_=0, to=1, variable=var, length=150)
+                sc = ttk.Scale(f, from_=0, to=1, variable=var, length=120)
                 sc.bind("<ButtonRelease-1>", lambda e: self.regen_same())
                 return sc
             return make
 
-        r1 = ttk.LabelFrame(ctl, text=" Song ", padding=(4, 2, 4, 6))
+        r1 = ttk.Frame(ctl)
         r1.pack(anchor="w", fill="x")
-        fld(r1, "Key", combo(self.key, engine.NOTE_NAMES, 5, self.regen_same))
-        fld(r1, "Scale", combo(self.scale, list(engine.SCALES), 16, self.on_scale))
-        sp = fld(r1, "Tempo (BPM)", lambda f: ttk.Spinbox(f, from_=40, to=160, textvariable=self.bpm,
-                                                         width=6, command=self.restart_if_playing))
+        inl(r1, "Key", combo(self.key, engine.NOTE_NAMES, 4, self.regen_same))
+        inl(r1, "Scale", combo(self.scale, list(engine.SCALES), 16, self.on_scale))
+        sp = inl(r1, "BPM", lambda f: ttk.Spinbox(f, from_=40, to=160, textvariable=self.bpm,
+                                                  width=5, command=self.restart_if_playing))
         sp.bind("<Return>", lambda e: self.restart_if_playing())
-        fld(r1, "Bars", combo(self.bars, [4, 8, 16, 32], 5, self.regen_same))
-        fld(r1, "Beats per bar", combo(self.bpb, [3, 4, 5, 6], 5, self.regen_same))
-        fld(r1, "Notes per beat", combo(self.npb, [1, 2, 3, 4], 5, self.regen_same))
-        fld(r1, "Chords", combo(self.ext, ["Triads", "7th chords"], 10, self.regen_same))
+        inl(r1, "Bars", combo(self.bars, [4, 8, 16, 32], 4, self.regen_same))
+        inl(r1, "Beats/bar", combo(self.bpb, [3, 4, 5, 6], 4, self.regen_same))
+        inl(r1, "Notes/beat", combo(self.npb, [1, 2, 3, 4], 4, self.regen_same))
+        inl(r1, "Chords", combo(self.ext, ["Triads", "7th chords"], 10, self.regen_same))
 
-        r2 = ttk.LabelFrame(ctl, text=" Feel ", padding=(4, 2, 4, 6))
+        r2 = ttk.Frame(ctl)
         r2.pack(anchor="w", pady=(6, 0), fill="x")
-        fld(r2, "Complexity", slider(self.cx))
-        fld(r2, "Population", slider(self.pop))
-        fld(r2, "Swing", slider(self.swing))
-        fld(r2, "Humanize", slider(self.human))
+        inl(r2, "Complexity", slider(self.cx))
+        inl(r2, "Population", slider(self.pop))
+        inl(r2, "Swing", slider(self.swing))
+        inl(r2, "Humanize", slider(self.human))
 
         def seed_box(f):
             box = ttk.Frame(f)
             ttk.Entry(box, textvariable=self.seed, width=9).pack(side="left")
             ttk.Checkbutton(box, text="Lock", variable=self.lock).pack(side="left", padx=4)
             return box
-        fld(r2, "Seed", seed_box)
+        inl(r2, "Seed", seed_box)
 
-        r3 = ttk.LabelFrame(ctl, text=" Chords ", padding=(4, 2, 4, 6))
+        r3 = ttk.Frame(ctl)
         r3.pack(anchor="w", pady=(6, 0), fill="x")
-        pf = ttk.Frame(r3)
-        pf.pack(side="left", padx=6, fill="x", expand=True)
-        ttk.Label(pf, text="Chord progression  (type chords, one per bar, e.g.  C Am F G  or  Dm7 G7 Cmaj7)"
-                  ).pack(anchor="w")
-        prow = ttk.Frame(pf)
-        prow.pack(anchor="w", fill="x")
+        ttk.Label(r3, text="Chord progression").pack(side="left", padx=(0, 6))
         self.prog_text = tk.StringVar()
-        self.prog_entry = ttk.Entry(prow, textvariable=self.prog_text, width=62)
+        self.prog_entry = ttk.Entry(r3, textvariable=self.prog_text, width=36)
         self.prog_entry.pack(side="left")
         self.prog_entry.bind("<Return>", lambda e: self.apply_progression())
-        ttk.Button(prow, text="Apply chords", command=self.apply_progression).pack(side="left", padx=6)
-        ttk.Button(prow, text="Import MIDI chords", command=self.import_midi).pack(side="left")
-        ttk.Button(prow, text="MIDI Library...", command=self.open_library).pack(side="left", padx=6)
-        ttk.Button(prow, text="Chord Tree...", command=self.open_tree).pack(side="left")
-        ttk.Button(prow, text="Learn from MIDI...", command=self.learn_midi).pack(side="left", padx=6)
+        ttk.Button(r3, text="Apply", command=self.apply_progression).pack(side="left", padx=6)
+        ttk.Button(r3, text="Import MIDI chords", command=self.import_midi).pack(side="left")
+        ttk.Button(r3, text="MIDI Library...", command=self.open_library).pack(side="left", padx=6)
+        ttk.Button(r3, text="Chord Tree...", command=self.open_tree).pack(side="left")
+        ttk.Button(r3, text="Learn from MIDI...", command=self.learn_midi).pack(side="left", padx=6)
 
-        ttk.Button(btns, text="GO", style="Go.TButton", command=self.go, width=14).pack(fill="x")
-        ttk.Button(btns, text="Gen Chords", command=self.gen_chords).pack(fill="x", pady=(6, 0))
-        ttk.Button(btns, text="Gen Variation", command=self.gen_variation).pack(fill="x", pady=(4, 0))
+        ttk.Button(btns, text="GO", style="Go.TButton", command=self.go, width=12).pack(fill="x")
+        bb = ttk.Frame(btns)
+        bb.pack(fill="x", pady=(4, 0))
+        ttk.Button(bb, text="Gen Chords", command=self.gen_chords).pack(side="left", fill="x", expand=True)
+        ttk.Button(bb, text="Variation", command=self.gen_variation).pack(side="left", fill="x", expand=True, padx=(4, 0))
 
         # middle: track rows (left) + lanes canvas (right)
         mid = tk.Frame(root, bg=BG)
@@ -428,7 +423,8 @@ class App:
         self.root.after(200, lambda: self.roll.bind("<Configure>", lambda e: self.redraw_roll()))
 
         tlf = tk.Frame(right, bg=BG)
-        tlf.pack(side="top", fill="x")
+        self.tlf = tlf
+        self.tl_shown = False
         self.tlc = tk.Canvas(tlf, bg=BG, highlightthickness=0, height=TL_CH)
         self.tlc.pack(side="top", fill="x")
         self.tlc.bind("<Button-1>", self.tl_click)
@@ -443,6 +439,7 @@ class App:
         self.tl_sb.pack(side="left", fill="x", expand=True, padx=(KEY_W, 4), pady=2)
         self.roll = tk.Canvas(right, bg=BG, highlightthickness=0, height=200)
         self.roll.pack(side="top", fill="both", expand=True)
+        self.roll.config(height=230)
         self.roll.bind("<Button-1>", self.roll_click)
         vbar = tk.Frame(right, bg=PANEL)
         vbar.pack(side="top", fill="x")
@@ -459,6 +456,7 @@ class App:
         self.vcanvas = tk.Canvas(right, bg=BG2, highlightthickness=0, height=VEL_H)
         self.vcanvas.pack(side="top", fill="x")
         self.vcanvas.bind("<Button-1>", self.vel_press)
+        self.vcanvas.bind("<Configure>", lambda e: self.redraw_vel())
         self.vcanvas.bind("<B1-Motion>", self.vel_drag)
         self.vcanvas.bind("<ButtonRelease-1>", self.vel_release)
 
@@ -517,7 +515,7 @@ class App:
             bpb=geti(self.bpb, 4), npb=geti(self.npb, 2),
             complexity=float(self.cx.get()), population=float(self.pop.get()),
             swing=float(self.swing.get()), humanize=float(self.human.get()),
-            sevenths=self.ext.get() != "Triads", progs=self.cur_progs, flow=self.flow_profile)
+            sevenths=self.ext.get() != "Triads", progs=self.cur_progs, flow=self.flow_profile, vel_shift=self.vel_shift)
 
     def sync_track(self, i):
         cfg, v = self.tracks[i], self.tv[i]
@@ -531,6 +529,18 @@ class App:
         cfg.pan = int(float(v["pan"].get()))
         cfg.mute = bool(v["mute"].get())
         cfg.solo = bool(v["solo"].get())
+
+    def show_tl(self, on=True):
+        if on and not self.tl_shown:
+            self.tlf.pack(side="top", fill="x", before=self.roll)
+            self.tl_shown = True
+            self.draw_tl()
+        elif not on and self.tl_shown:
+            self.tlf.pack_forget()
+            self.tl_shown = False
+
+    def toggle_tl(self):
+        self.show_tl(not self.tl_shown)
 
     def pick_preset(self, name):
         self.preset.set(name)
@@ -560,6 +570,7 @@ class App:
         self.active = name
         self.cur_progs = pr.get("progs")
         self.flow_profile = pr.get("flow")
+        self.vel_shift = pr.get("vel", 0)
         if pr.get("length"):
             self.length.set("%d min" % pr["length"])
         self.scale.set(pr["scale"])
@@ -896,6 +907,7 @@ class App:
         total = self.full_parts[-1][4]
         self.full_info.config(text="Full track %s  -  %d sections (your chords are the Theme)" %
                               (self.clock(total), len(self.full)))
+        self.show_tl(True)
         self.redraw()
 
     def ensure_full(self):

@@ -211,6 +211,7 @@ class Settings:
     humanize: float = 0.4
     sevenths: bool = False
     flow: object = None    # style profile for the Flow piano mode
+    vel_shift: int = 0     # preset-wide velocity offset (softer / stronger)
     progs: object = None   # optional list of progressions (a mood overrides the default)
 
 
@@ -347,6 +348,26 @@ def audible(tracks):
     return [(t.solo if solos else not t.mute) for t in tracks]
 
 
+# velocity (low, typical, high) per role - soft, relaxing playing
+ROLE_VEL = {"Pad": (25, 36, 48), "Strings": (25, 38, 50), "Chord": (36, 46, 58), "Arp": (36, 46, 58),
+            "Rhythm": (36, 46, 58), "Flow": (36, 46, 58), "Bass": (40, 50, 60),
+            "Ballad": (40, 52, 68), "Melody": (46, 58, 72)}
+
+
+def gen_track(st, cfg, degrees, rng, bpb, npb, final=False):
+    notes = _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final)
+    r = ROLE_VEL.get(cfg.mode)
+    if not r or not notes:
+        return notes
+    lo, mid, hi = r
+    sh = getattr(st, "vel_shift", 0)
+    m = sum(n.vel for n in notes) / float(len(notes))
+    for n in notes:
+        v = mid + sh + (n.vel - m) * 0.75
+        n.vel = int(max(max(1, lo + sh), min(hi + sh + 3, v)))
+    return notes
+
+
 def eff_vel(vel, cfg):
     return max(1, min(127, int(vel * cfg.vol / 100.0)))
 
@@ -365,7 +386,7 @@ def _track_rng(seed, i, cfg, var=0):
     return random.Random(seed * 131 + i * 17 + cfg.regen * 7919 + v * 104729)
 
 
-def gen_track(st, cfg, degrees, rng, bpb, npb, final=False):
+def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
     bars = len(degrees)
     total = bars * bpb
     slots = bpb * npb
@@ -837,10 +858,10 @@ def build_arrangement(st, tracks, target_sec, home, base_seed):
         sec = generate_section(stk, tracks, seed, chords, var=k, final=(kind == "Outro"))
         if kind == "Intro":
             _thin(sec, stk, tracks, ("Melody", "Arp", "Rhythm", "Drums"))
-            _ramp(sec, 0.3, 1.0)
+            _ramp(sec, 0.5, 1.0)
         elif kind == "Outro":
             _thin(sec, stk, tracks, ("Rhythm", "Drums"))
-            _ramp(sec, 1.0, 0.65)
+            _ramp(sec, 1.0, 0.8)
         sections.append(sec)
         span = b * bar_sec
         parts.append((PART_NAMES[kind], kind, b, acc, acc + span))
@@ -1174,3 +1195,22 @@ def S_median(v):
     v = sorted(v)
     k = len(v)
     return v[k // 2] if k % 2 else (v[k // 2 - 1] + v[k // 2]) / 2.0
+
+
+# preset-wide velocity offsets: sleepy styles softer, bright moods a little stronger
+for _n, _p in PRESETS.items():
+    _l = _n.lower()
+    if "sleep" in _l:
+        _p["vel"] = -8
+    elif _n in ("Peaceful",):
+        _p["vel"] = -6
+    elif _n in ("Sad", "Dreamy"):
+        _p["vel"] = -4
+    elif _n in ("Melancholic", "Rainy Day"):
+        _p["vel"] = -2
+    elif _n in ("Hopeful", "Romantic"):
+        _p["vel"] = 3
+    elif _n in ("Happy",):
+        _p["vel"] = 6
+    elif _n in ("Uplifting",):
+        _p["vel"] = 8
