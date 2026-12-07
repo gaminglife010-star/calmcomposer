@@ -930,6 +930,64 @@ def story_sizes(plan, total_bars):
     return bars
 
 
+def _fade(sec, i, f0, f1, b0, b1):
+    """Scale the velocities of track i linearly from f0 to f1 between beats b0 and b1."""
+    keep = sec.total_beats - sec.bpb if sec.final else sec.total_beats + 1
+    span = float(max(0.01, b1 - b0))
+    for n in sec.notes[i]:
+        if n.start < b0 - 1e-6 or n.start >= b1 - 1e-6 or n.start >= keep - 1e-6:
+            continue
+        f = f0 + (f1 - f0) * (n.start - b0) / span
+        n.vel = max(12, min(127, int(n.vel * f)))
+
+
+def _peak_lift(sec, tracks):
+    """Make the emotional peak feel bigger: melody doubled an octave up, pad with an upper octave."""
+    for i, cfg in enumerate(tracks):
+        if not sec.notes[i]:
+            continue
+        if cfg.mode in ("Melody", "Flow", "Ballad"):
+            extra = [Note(n.start, n.dur, n.pitch + 12, max(1, int(n.vel * 0.72)))
+                     for n in sec.notes[i] if n.pitch + 12 <= 100]
+        elif cfg.mode == "Pad":
+            extra = [Note(n.start, n.dur, n.pitch + 12, max(1, int(n.vel * 0.8)))
+                     for n in sec.notes[i] if n.pitch + 12 <= 100 and n.dur >= sec.bpb * 0.8]
+        else:
+            continue
+        sec.notes[i] = sec.notes[i] + extra
+
+
+def _story_polish(sec, tracks, kind, prev_kind, next_kind):
+    bpb = sec.bpb
+    total = sec.total_beats
+    for i, cfg in enumerate(tracks):
+        if not sec.notes[i]:
+            continue
+        m = cfg.mode
+        # pad / strings follow the story: soft intro, swell at the peak, fade in the outro
+        if m in ("Pad", "Strings"):
+            if kind == "Intro":
+                _fade(sec, i, 0.5, 0.95, 0, total)
+            elif kind == "Peak":
+                _fade(sec, i, 1.0, 1.15, 0, total)
+            elif kind == "Outro":
+                _fade(sec, i, 0.95, 0.55, 0, total)
+        # instruments that come back after resting enter softly over 2 bars
+        if prev_kind and m in STORY_DROP[prev_kind] and m not in STORY_DROP[kind]:
+            _fade(sec, i, 0.5, 1.0, 0, 2 * bpb)
+        # instruments that rest in the next part fade over the last 2 bars
+        if next_kind and m in STORY_DROP[next_kind] and m not in STORY_DROP[kind]:
+            _fade(sec, i, 1.0, 0.5, total - 2 * bpb, total)
+        # last bar before any change: the busy notes thin out (no abrupt stop)
+        if next_kind and m in ("Arp", "Rhythm", "Flow", "Melody", "Ballad", "Chord"):
+            keep = []
+            for n in sec.notes[i]:
+                if n.start >= total - bpb and n.dur < bpb * 0.8 and n.start - (total - bpb) >= bpb - 1.0 - 1e-6:
+                    continue
+                keep.append(n)
+            sec.notes[i] = keep or sec.notes[i]
+
+
 def build_story(st, tracks, target_sec, home, base_seed):
     rng = random.Random(base_seed * 31 + 11)
     bar_sec = st.bpb * 60.0 / st.bpm
@@ -981,6 +1039,10 @@ def build_story(st, tracks, target_sec, home, base_seed):
             _ramp(sec, f0, f1)
         d0 = STORY_DENS[kind]
         _arc(sec, tracks, 0, 1, dens=lambda bar, d0=d0: d0)
+        if kind == "Peak":
+            _peak_lift(sec, tracks)
+        _story_polish(sec, tracks, kind, plan[k - 1][1] if k > 0 else None,
+                      plan[k + 1][1] if k + 1 < len(plan) else None)
         sections.append(sec)
         span = b * bar_sec
         parts.append((label, kind, b, acc, acc + span))
