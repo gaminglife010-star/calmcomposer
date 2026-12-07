@@ -348,6 +348,29 @@ def audible(tracks):
     return [(t.solo if solos else not t.mute) for t in tracks]
 
 
+BREATH_MODES = ("Flow", "Melody", "Arp", "Rhythm", "Ballad")
+
+
+def _breathe(notes, cfg, bars, bpb, final, rng):
+    """Leave a little room at the end of each 4-bar phrase (and a bigger one every 8 bars):
+    short notes in the last beats are dropped, held chords always stay."""
+    if cfg.mode not in BREATH_MODES or bars < 4:
+        return notes
+    out = []
+    for n in notes:
+        bar = int(n.start // bpb)
+        pos = n.start - bar * bpb
+        if n.dur < bpb * 0.8 and not (final and bar >= bars - 1):
+            if bar % 8 == 7:
+                if pos >= bpb - 2.5 and rng.random() < 0.85:
+                    continue
+            elif bar % 4 == 3:
+                if pos >= bpb - 1.5 and rng.random() < 0.75:
+                    continue
+        out.append(n)
+    return out or notes
+
+
 # velocity (low, typical, high) per role - soft, relaxing playing
 ROLE_VEL = {"Pad": (25, 36, 48), "Strings": (25, 38, 50), "Chord": (36, 46, 58), "Arp": (36, 46, 58),
             "Rhythm": (36, 46, 58), "Flow": (36, 46, 58), "Bass": (40, 50, 60),
@@ -356,6 +379,7 @@ ROLE_VEL = {"Pad": (25, 36, 48), "Strings": (25, 38, 50), "Chord": (36, 46, 58),
 
 def gen_track(st, cfg, degrees, rng, bpb, npb, final=False):
     notes = _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final)
+    notes = _breathe(notes, cfg, len(degrees), bpb, final, random.Random(rng.random()))
     r = ROLE_VEL.get(cfg.mode)
     if not r or not notes:
         return notes
@@ -753,6 +777,44 @@ def _ramp(sec, f0, f1):
             n.vel = max(1, min(127, int(n.vel * f)))
 
 
+ARC_MODES = ("Flow", "Melody", "Arp", "Rhythm", "Ballad", "Chord")
+
+
+def _smooth(x):
+    x = max(0.0, min(1.0, x))
+    return x * x * (3 - 2 * x)
+
+
+def arc_density(p):
+    """Whole-track shape: sparse start, fuller toward ~65 %, then thinning for the ending."""
+    if p <= 0.65:
+        return 0.45 + 0.55 * _smooth(p / 0.65)
+    return 1.0 - 0.5 * _smooth((p - 0.65) / 0.35)
+
+
+def _arc(sec, tracks, start_beat, total_beats):
+    """Thin the busy tracks bar by bar following arc_density. Held chords always stay;
+    at low density only beats 1 and 3 remain, at medium density only the on-beats."""
+    bpb = sec.bpb
+    for i, cfg in enumerate(tracks):
+        if cfg.mode not in ARC_MODES or not sec.notes[i]:
+            continue
+        out = []
+        for n in sec.notes[i]:
+            if n.dur >= bpb * 0.8:
+                out.append(n)
+                continue
+            bar = int(n.start // bpb)
+            d = arc_density((start_beat + bar * bpb) / float(total_beats))
+            pos = n.start - bar * bpb
+            on_beat = abs(pos - round(pos)) < 0.06
+            half = abs(pos / 2.0 - round(pos / 2.0)) < 0.03
+            if d >= 0.8 or (d >= 0.55 and on_beat) or (d < 0.55 and half):
+                out.append(n)
+        if out:
+            sec.notes[i] = out
+
+
 def _thin(sec, st, tracks, drop_modes):
     """Empty the tracks whose mode is in drop_modes, but never leave the section silent."""
     ok = audible(tracks)
@@ -862,6 +924,7 @@ def build_arrangement(st, tracks, target_sec, home, base_seed):
         elif kind == "Outro":
             _thin(sec, stk, tracks, ("Rhythm", "Drums"))
             _ramp(sec, 1.0, 0.8)
+        _arc(sec, tracks, sum(x.total_beats for x in sections), sum(sizes) * st.bpb)
         sections.append(sec)
         span = b * bar_sec
         parts.append((PART_NAMES[kind], kind, b, acc, acc + span))

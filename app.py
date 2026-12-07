@@ -169,6 +169,7 @@ class App:
     def _vars(self):
         self.preset = tk.StringVar(value="Calm Piano")
         self.mood = tk.StringVar(value="")
+        self.layers = tk.StringVar(value="Preset")
         self.platform = tk.StringVar(value="")
         self.length = tk.StringVar(value="3 min")
         self.full = None
@@ -179,6 +180,7 @@ class App:
         self.sel = 0
         self.flow_profile = None
         self.vel_shift = 0
+        self.preset_mutes = [False] * engine.NUM_TRACKS
         self.undo, self.redo = [], []
         self.tl_z, self.tl_off = 1.0, 0.0
         self.vdrag = None
@@ -307,7 +309,11 @@ class App:
                            activebackground=SEL, activeforeground=FG, relief="flat",
                            highlightthickness=0).pack(side="left", padx=1)
         ttk.Checkbutton(top, text="Song mode (play A to F)", variable=self.song_mode).pack(side="left", padx=(14, 0))
-        ttk.Label(top, text="Length").pack(side="left", padx=(24, 4))
+        ttk.Label(top, text="Layers").pack(side="left", padx=(20, 4))
+        lc = ttk.Combobox(top, textvariable=self.layers, values=["Preset", "Full", "Minimal"], state="readonly", width=8)
+        lc.pack(side="left")
+        lc.bind("<<ComboboxSelected>>", lambda e: self.apply_layers())
+        ttk.Label(top, text="Length").pack(side="left", padx=(16, 4))
         ttk.Combobox(top, textvariable=self.length, values=["3 min", "5 min", "10 min", "30 min", "60 min", "120 min"],
                      state="readonly", width=8).pack(side="left")
         ttk.Button(top, text="Build full track", command=self.build_full).pack(side="left", padx=(10, 4))
@@ -530,6 +536,26 @@ class App:
         cfg.mute = bool(v["mute"].get())
         cfg.solo = bool(v["solo"].get())
 
+    def apply_layers(self, redo=True):
+        mode = self.layers.get()
+        for i in range(engine.NUM_TRACKS):
+            v = self.tv[i]
+            m = v["mode"].get()
+            if mode == "Minimal":
+                v["mute"].set(m in ("Chord", "Arp", "Rhythm", "Strings", "Drums"))
+            elif mode == "Full":
+                v["mute"].set(m == "Drums")
+            else:
+                v["mute"].set(self.preset_mutes[i])
+            self.sync_track(i)
+        if redo:
+            self.full = None
+            self.full_parts = []
+            self.full_info.config(text="")
+            self.redraw()
+            self.status.config(text="Layers: %s (press Build full track again for the long version)" % self.layers.get())
+            self.restart_if_playing()
+
     def show_tl(self, on=True):
         if on and not self.tl_shown:
             self.tlf.pack(side="top", fill="x", before=self.roll)
@@ -591,9 +617,11 @@ class App:
             v["vol"].set(100)
             v["pan"].set(64)
             v["mute"].set(muted)
+            self.preset_mutes[i] = muted
             v["solo"].set(False)
             self.sync_track(i)
             self.tracks[i].regen = 0
+        self.apply_layers(redo=False)
         self.sections = [None] * 6
         self.cur = 0
         self.sec_var.set(0)
