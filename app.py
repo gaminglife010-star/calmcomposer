@@ -54,6 +54,11 @@ class WinMidi:
         try:
             import ctypes
             self.winmm = ctypes.windll.winmm
+            try:
+                self.winmm.timeBeginPeriod(1)
+                self.timer_set = True
+            except Exception:
+                self.timer_set = False
             self.winmm.midiOutOpen.argtypes = [
                 ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint,
                 ctypes.c_size_t, ctypes.c_size_t, ctypes.c_uint]
@@ -79,6 +84,11 @@ class WinMidi:
         if self.ok:
             self.silence()
             self.winmm.midiOutClose(self.h)
+            try:
+                if getattr(self, "timer_set", False):
+                    self.winmm.timeEndPeriod(1)
+            except Exception:
+                pass
             self.ok = False
 
 
@@ -94,6 +104,13 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title("CalmComposer")
+        try:
+            base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+            ico = os.path.join(base, "calmcomposer.ico")
+            if sys.platform.startswith("win") and os.path.exists(ico):
+                root.iconbitmap(ico)
+        except Exception:
+            pass
         root.geometry("1400x1060")
         root.minsize(1100, 780)
         root.configure(bg=BG)
@@ -133,6 +150,8 @@ class App:
                     background="#2680e8", foreground="#ffffff")
         s.map("Go.TButton", background=[("active", "#3a90f5")])
         s.configure("Small.TButton", padding=1)
+        s.configure("TLabelframe", background=PANEL, bordercolor=GRID, relief="solid")
+        s.configure("TLabelframe.Label", background=PANEL, foreground="#6fb0ff", font=("Segoe UI", 9, "bold"))
         s.configure("TCombobox", fieldbackground=FIELD, background=FIELD, foreground=FG,
                     arrowcolor=FG, selectbackground=FIELD, selectforeground=FG)
         s.map("TCombobox", fieldbackground=[("readonly", FIELD)], foreground=[("readonly", FG)],
@@ -210,7 +229,13 @@ class App:
 
         lf = tk.Frame(tb, bg=BG)
         lf.grid(row=0, column=0, sticky="w")
-        tk.Label(lf, text="CALMCOMPOSER", bg=BG, fg="#ffffff", font=("Segoe UI", 15, "bold")).pack(side="left", padx=(0, 14))
+        lg = tk.Canvas(lf, width=30, height=30, bg=BG, highlightthickness=0)
+        lg.pack(side="left", padx=(0, 8))
+        lg.create_oval(3, 2, 22, 21, fill="#aad0ff", outline="")
+        lg.create_oval(9, 0, 27, 18, fill=BG, outline="")
+        for k, (h, x) in enumerate([(5, 4), (9, 9), (13, 14), (9, 19), (5, 24)]):
+            lg.create_rectangle(x, 24 - h // 2 - 2, x + 3, 24 + h // 2 - 2, fill=SEL, outline="")
+        tk.Label(lf, text="CalmComposer", bg=BG, fg="#ffffff", font=("Segoe UI", 15, "bold")).pack(side="left", padx=(0, 14))
         up = pill(lf)
         up.pack(side="left")
         tbtn(up, "\u21b6", self.do_undo).pack(side="left", padx=2, pady=3)
@@ -254,14 +279,25 @@ class App:
         styles = [n for n, p in engine.PRESETS.items() if not p.get("mood") and not p.get("platform")]
         platforms = [n for n, p in engine.PRESETS.items() if p.get("platform")]
         moods = [n for n, p in engine.PRESETS.items() if p.get("mood")]
-        ttk.Label(top, text="Style").pack(side="left")
-        pc = ttk.Combobox(top, textvariable=self.preset, values=styles, state="readonly", width=28)
-        pc.pack(side="left", padx=(6, 12))
-        pc.bind("<<ComboboxSelected>>", lambda e: self.pick_style())
-        ttk.Label(top, text="Mood").pack(side="left")
-        mc = ttk.Combobox(top, textvariable=self.mood, values=moods, state="readonly", width=12)
-        mc.pack(side="left", padx=(6, 16))
-        mc.bind("<<ComboboxSelected>>", lambda e: self.pick_mood())
+        ttk.Label(top, text="Preset").pack(side="left")
+        pm = tk.Menubutton(top, textvariable=self.preset, bg=FIELD, fg=FG, activebackground=SEL,
+                           activeforeground="#ffffff", relief="flat", bd=0, padx=12, pady=5,
+                           width=30, anchor="w", indicatoron=True, highlightthickness=0)
+        pmenu = tk.Menu(pm, tearoff=0, bg=FIELD, fg=FG, activebackground=SEL, activeforeground="#ffffff", bd=0)
+        groups = [("Piano styles", [n for n in styles if not n.startswith("Flow ")]),
+                  ("Reference styles (from your MIDI)", [n for n in styles if n.startswith("Flow ")]),
+                  ("Moods", moods),
+                  ("Release targets (Spotify / YouTube...)", platforms)]
+        for gname, names in groups:
+            if not names:
+                continue
+            sub = tk.Menu(pmenu, tearoff=0, bg=FIELD, fg=FG, activebackground=SEL,
+                          activeforeground="#ffffff", bd=0)
+            for n in names:
+                sub.add_command(label=n, command=lambda n=n: self.pick_preset(n))
+            pmenu.add_cascade(label=gname, menu=sub)
+        pm.config(menu=pmenu)
+        pm.pack(side="left", padx=(6, 18))
         ttk.Label(top, text="Section").pack(side="left", padx=(0, 6))
         for i, letter in enumerate("ABCDEF"):
             tk.Radiobutton(top, text=letter, variable=self.sec_var, value=i, indicatoron=False,
@@ -269,17 +305,11 @@ class App:
                            activebackground=SEL, activeforeground=FG, relief="flat",
                            highlightthickness=0).pack(side="left", padx=1)
         ttk.Checkbutton(top, text="Song mode (play A to F)", variable=self.song_mode).pack(side="left", padx=(14, 0))
-        self.status = tk.Label(top, text="", bg=PANEL, fg=MUTED, anchor="e")
-        self.status.pack(side="right", fill="x", expand=True)
 
         # release bar: platform preset, target length, full track
         rel = ttk.Frame(root, padding=(10, 0, 10, 8))
         rel.pack(side="top", fill="x")
-        ttk.Label(rel, text="Release").pack(side="left")
-        ttk.Label(rel, text="Platform").pack(side="left", padx=(12, 4))
-        plc = ttk.Combobox(rel, textvariable=self.platform, values=platforms, state="readonly", width=14)
-        plc.pack(side="left")
-        plc.bind("<<ComboboxSelected>>", lambda e: self.pick_platform())
+        ttk.Label(rel, text="Full track").pack(side="left")
         ttk.Label(rel, text="Length").pack(side="left", padx=(12, 4))
         ttk.Combobox(rel, textvariable=self.length, values=["3 min", "5 min", "10 min", "30 min", "60 min", "120 min"],
                      state="readonly", width=8).pack(side="left")
@@ -289,6 +319,10 @@ class App:
         self.full_info.pack(side="left", padx=10)
 
         # bottom panel (packed before the middle so it is never cut off)
+        sbar = tk.Frame(root, bg=BG2)
+        sbar.pack(side="bottom", fill="x")
+        self.status = tk.Label(sbar, text="Ready", bg=BG2, fg=MUTED, anchor="w", padx=12, pady=3)
+        self.status.pack(side="left", fill="x", expand=True)
         bot = ttk.Frame(root, padding=10)
         bot.pack(side="bottom", fill="x")
         ctl = ttk.Frame(bot)
@@ -318,8 +352,8 @@ class App:
                 return sc
             return make
 
-        r1 = ttk.Frame(ctl)
-        r1.pack(anchor="w")
+        r1 = ttk.LabelFrame(ctl, text=" Song ", padding=(4, 2, 4, 6))
+        r1.pack(anchor="w", fill="x")
         fld(r1, "Key", combo(self.key, engine.NOTE_NAMES, 5, self.regen_same))
         fld(r1, "Scale", combo(self.scale, list(engine.SCALES), 16, self.on_scale))
         sp = fld(r1, "Tempo (BPM)", lambda f: ttk.Spinbox(f, from_=40, to=160, textvariable=self.bpm,
@@ -330,8 +364,8 @@ class App:
         fld(r1, "Notes per beat", combo(self.npb, [1, 2, 3, 4], 5, self.regen_same))
         fld(r1, "Chords", combo(self.ext, ["Triads", "7th chords"], 10, self.regen_same))
 
-        r2 = ttk.Frame(ctl)
-        r2.pack(anchor="w", pady=(8, 0))
+        r2 = ttk.LabelFrame(ctl, text=" Feel ", padding=(4, 2, 4, 6))
+        r2.pack(anchor="w", pady=(6, 0), fill="x")
         fld(r2, "Complexity", slider(self.cx))
         fld(r2, "Population", slider(self.pop))
         fld(r2, "Swing", slider(self.swing))
@@ -344,8 +378,8 @@ class App:
             return box
         fld(r2, "Seed", seed_box)
 
-        r3 = ttk.Frame(ctl)
-        r3.pack(anchor="w", pady=(8, 0), fill="x")
+        r3 = ttk.LabelFrame(ctl, text=" Chords ", padding=(4, 2, 4, 6))
+        r3.pack(anchor="w", pady=(6, 0), fill="x")
         pf = ttk.Frame(r3)
         pf.pack(side="left", padx=6, fill="x", expand=True)
         ttk.Label(pf, text="Chord progression  (type chords, one per bar, e.g.  C Am F G  or  Dm7 G7 Cmaj7)"
@@ -497,6 +531,10 @@ class App:
         cfg.pan = int(float(v["pan"].get()))
         cfg.mute = bool(v["mute"].get())
         cfg.solo = bool(v["solo"].get())
+
+    def pick_preset(self, name):
+        self.preset.set(name)
+        self.apply_preset(name)
 
     def pick_style(self):
         self.mood.set("")
@@ -695,8 +733,20 @@ class App:
             self.play()
 
     def restart_if_playing(self):
+        # keep playing from the start of the bar we are in, so changes feel seamless
         if self.is_playing() and not self.play_full:
-            self.play()
+            start = 0.0
+            try:
+                old_spb = getattr(self, "play_spb", 0.0)
+                bpb = getattr(self, "play_bpb", 4)
+                total = self.play_ranges[-1][1] if self.play_ranges else 0.0
+                if old_spb > 0 and total > 0:
+                    pos = (time.perf_counter() - self.t0) % total
+                    bar = int(pos / (old_spb * bpb))
+                    start = bar * bpb * 60.0 / max(1, self.bpm.get())
+            except Exception:
+                start = 0.0
+            self.play(start=start)
 
     def audible(self, i):
         return engine.audible(self.tracks)[i]
@@ -729,6 +779,7 @@ class App:
             acc += s.total_beats * spb
         length = acc
         self.play_idx, self.play_ranges = idx, ranges
+        self.play_spb, self.play_bpb = spb, st.bpb
         self.stop_evt = stop = threading.Event()
 
         for i, cfg in enumerate(self.tracks):
@@ -740,6 +791,8 @@ class App:
             while not stop.is_set():
                 s0 = start if first else 0.0
                 first = False
+                if s0 >= length:
+                    s0 = 0.0
                 self.t0 = time.perf_counter() - s0
                 for t, _, status, d1, d2, tr in msgs:
                     if t < s0 and status & 0xF0 not in (0xB0, 0xC0):
@@ -1201,7 +1254,7 @@ class App:
         c.create_text(KEY_W / 2, 44, text="Full\ntrack", fill=MUTED, font=("Segoe UI", 8), justify="center")
         if not self.full_parts:
             c.create_rectangle(KEY_W + 2, 24, w - 4, 64, outline=GRID, fill=BG2)
-            c.create_text(KEY_W + pw / 2, 44, fill=MUTED, text="Pick a Platform and Length, then press  Build full track")
+            c.create_text(KEY_W + pw / 2, 44, fill=MUTED, text="Pick a Length (and a Release target in the Preset menu), then press  Build full track")
             self.tl_sb.set(0, 1)
             return
         total, span, v0 = self.tl_view()
