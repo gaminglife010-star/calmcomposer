@@ -416,7 +416,7 @@ class App:
         bb = ttk.Frame(btns)
         bb.pack(fill="x", pady=(4, 0))
         ttk.Button(bb, text="Gen Chords", command=self.gen_chords).pack(side="left", fill="x", expand=True)
-        ttk.Button(bb, text="Variation", command=self.gen_variation).pack(side="left", fill="x", expand=True, padx=(4, 0))
+        ttk.Button(bb, text="New ideas", command=self.gen_variation).pack(side="left", fill="x", expand=True, padx=(4, 0))
 
         # middle: track rows (left) + lanes canvas (right)
         mid = tk.Frame(root, bg=BG)

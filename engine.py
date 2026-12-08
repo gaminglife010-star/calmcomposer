@@ -831,9 +831,9 @@ def regenerate(sec, st, tracks):
 
 
 def vary(sec, st, tracks):
-    """Keep chords, bass, pad and drums; give melody-type tracks new ideas."""
+    """Keep chords, bass, pad and drums; give every melody-type track new ideas (like pressing New on each)."""
     for i, cfg in enumerate(tracks):
-        if cfg.mode in ("Melody", "Arp", "Rhythm"):
+        if cfg.mode in ("Melody", "Tune", "Flow", "Ballad", "Arp", "Rhythm"):
             regen_track(sec, st, tracks, i)
 
 
