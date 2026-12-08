@@ -445,8 +445,18 @@ def eff_vel(vel, cfg):
 # ---- generation --------------------------------------------------------------------
 
 def gen_chords(st, rng, bars):
-    prog = rng.choice(st.progs or PROGRESSIONS[st.scale])
+    pool = st.progs or PROGRESSIONS[st.scale]
+    prog = rng.choice(pool)
     degrees = [prog[i % len(prog)] for i in range(bars)]
+    if bars > 4 and len(pool) > 1:
+        # every 4-bar block after the first gets a related but different progression
+        prev = prog
+        for b0 in range(4, bars, 4):
+            others = [p for p in pool if p != prev and p[0] == prev[0]] or [p for p in pool if p != prev]
+            nxt = rng.choice(others)
+            prev = nxt
+            for i in range(b0, min(bars, b0 + 4)):
+                degrees[i] = nxt[(i - b0) % len(nxt)]
     degrees[-1] = 0
     out = [degree_chord(st, d, st.sevenths) for d in degrees]
     if st.rich:
