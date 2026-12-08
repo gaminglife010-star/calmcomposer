@@ -219,6 +219,8 @@ class Settings:
     clean: bool = False    # only real chord notes (no passing / colour tones)
     pedal: bool = True     # write sustain-pedal (CC64) events for piano tracks
     expr: bool = True      # write expression (CC11) swells for pad / strings in full tracks
+    style_strength: float = 0.8  # Flow: how often a bar copies the learned rhythm/contour of the reference
+    rich: bool = False     # richer chords (9ths / maj7 / add9)
     motif_seed: int = 0    # when set, the Tune motif comes from this seed (same tune across sections)
     progs: object = None   # optional list of progressions (a mood overrides the default)
 
@@ -253,6 +255,7 @@ QUALITIES = {
     "sus2": (0, 2, 7), "sus4": (0, 5, 7), "6": (0, 4, 7, 9), "m6": (0, 3, 7, 9),
     "7": (0, 4, 7, 10), "maj7": (0, 4, 7, 11), "m7": (0, 3, 7, 10),
     "m7b5": (0, 3, 6, 10), "dim7": (0, 3, 6, 9), "add9": (0, 4, 7, 14), "madd9": (0, 3, 7, 14),
+    "maj9": (0, 4, 7, 11, 14), "m9": (0, 3, 7, 10, 14),
 }
 _BY_INTERVALS = {v: k for k, v in QUALITIES.items()}
 QUALITY_ALIASES = {
@@ -261,7 +264,7 @@ QUALITY_ALIASES = {
     "sus2": "sus2", "sus4": "sus4", "sus": "sus4", "6": "6", "m6": "m6", "min6": "m6",
     "7": "7", "dom7": "7", "maj7": "maj7", "M7": "maj7", "\u0394": "maj7", "\u03947": "maj7",
     "m7": "m7", "min7": "m7", "-7": "m7", "m7b5": "m7b5", "\u00f8": "m7b5", "\u00f87": "m7b5",
-    "dim7": "dim7", "o7": "dim7", "add9": "add9", "madd9": "madd9", "m(add9)": "madd9",
+    "dim7": "dim7", "o7": "dim7", "add9": "add9", "madd9": "madd9", "m(add9)": "madd9", "maj9": "maj9", "M9": "maj9", "m9": "m9", "min9": "m9",
 }
 _FLATS = {"Db": 1, "Eb": 3, "Gb": 6, "Ab": 8, "Bb": 10, "Cb": 11, "Fb": 4, "E#": 5, "B#": 0}
 
@@ -445,7 +448,21 @@ def gen_chords(st, rng, bars):
     prog = rng.choice(st.progs or PROGRESSIONS[st.scale])
     degrees = [prog[i % len(prog)] for i in range(bars)]
     degrees[-1] = 0
-    return [degree_chord(st, d, st.sevenths) for d in degrees]
+    out = [degree_chord(st, d, st.sevenths) for d in degrees]
+    if st.rich:
+        out = [_enrich(c, rng) for c in out]
+    return out
+
+
+def _enrich(c, rng):
+    """Swap a plain triad / 7th for a softer, richer colour chord."""
+    if c.q in ("", "maj7", "7"):
+        q = rng.choice(("maj9", "add9", "maj7", "6")) if c.q != "7" else "7"
+    elif c.q in ("m", "m7"):
+        q = rng.choice(("m9", "m7", "madd9"))
+    else:
+        return c
+    return Chord(c.root, q)
 
 
 def _track_rng(seed, i, cfg, var=0):
@@ -650,6 +667,7 @@ def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
         runs = [[0, 1, 2, 3, 4, 5, 6], [0, 2, 3, 4, 5, 6, 7], [0, 1, 2, 3, 4, 5, 6, 7, 8]]
         sparse = [[3, None, 2, 4, None, None, 2, None], [2, None, None, 3, None, 4, None, None],
                   [0, None, 2, None, 3, None, None, None]]
+        state = {}
         main = ostinati[rng.randrange(len(ostinati))]
         alt = ostinati[rng.randrange(len(ostinati))]
         for bi, deg in enumerate(degrees):
@@ -676,6 +694,24 @@ def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
                     ladder.append(r0 + i_ + 12 * o if i_ < 12 else r0 + i_ + 12 * o)
                 o += 1
             ladder = [p for p in ladder if p <= max(fp["hi"], 84) + 2][:10]
+            tpls = fp.get("tpl")
+            if tpls and rng.random() < st.style_strength:
+                prev_n = state.get("n", 4)
+                cands = [rng.randrange(len(tpls)) for _ in range(4)]
+                cands = [c for c in cands if c != state.get("i")] or cands
+                ci = min(cands, key=lambda c: abs(len(tpls[c]) * mult - prev_n))
+                state["i"] = ci
+                tp = [e for e in tpls[ci] if e[0] < bpb - 0.2]
+                if mult < 0.95:
+                    tp = [e for k_, e in enumerate(tp) if k_ == 0 or rng.random() < mult]
+                state["n"] = len(tp)
+                for k, (o, d, rk) in enumerate(tp):
+                    p = ladder[min(rk, len(ladder) - 1)]
+                    t = t0 + o
+                    room = end - t + (2.0 if (p % 12) in nxt_tones else 0.0)
+                    vel = int(50 + (5 if k == 0 else 0) - (3 if p >= 72 else 0) + rng.uniform(-1, 1) * fp["spread"])
+                    add(t, max(0.3, min(d * 1.1, room)), p, max(30, vel))
+                continue
             kind = rng.random()
             if bi == 0 or kind < 0.14 + 0.2 * (fp.get("up", 0.58) - 0.5):
                 pat = runs[rng.randrange(len(runs))]
@@ -1580,7 +1616,30 @@ def learn_profile(data):
                 high_dur=round(min(4.0, max(0.2, hi_d)), 2), group=round(sum(groups) / float(len(groups)), 1),
                 step=round(step, 2), up=round(up, 2), lo=_pct(pit, 0.03), hi=_pct(pit, 0.97),
                 spread=int(max(4, min(12, spread * 0.6))))
+    prof["tpl"] = _bar_templates(n, m.get("bpb", 4) or 4)
     return prof, key, mode
+
+
+def _bar_templates(notes, bpb, limit=40):
+    """Cut the upper layer of a piano MIDI into bars; keep only rhythm + contour (not the notes).
+    Each template: [(onset_beat, dur_beat, rank), ...] where rank = height among the bar's pitches."""
+    bars = {}
+    for s_, d, p, v in notes:
+        if p >= 55:
+            bars.setdefault(int(s_ // bpb), []).append((s_ - int(s_ // bpb) * bpb, d, p))
+    out = []
+    for b in sorted(bars):
+        ev = bars[b]
+        if len(ev) < 3:
+            continue
+        pcs = sorted(set(p for _, _, p in ev))
+        rk = dict((p, i) for i, p in enumerate(pcs))
+        tpl = [(round(round(o * 8) / 8.0, 3), round(max(0.25, min(float(bpb), d)) * 4 / 4.0, 2), min(9, rk[p]))
+               for o, d, p in sorted(ev)]
+        out.append(tpl)
+    if len(out) > limit:
+        out = [out[int(i * len(out) / float(limit))] for i in range(limit)]
+    return out
 
 
 def S_median(v):
@@ -1613,3 +1672,53 @@ for _n, _p in PRESETS.items():
     _t = _p.get("tracks")
     if _t and len(_t) >= 4 and _t[0][0] == "Flow" and _t[3][0] == "Chord":
         _p["tracks"] = list(_t[:3]) + [("Tune", 0, 5, False)] + list(_t[4:])
+
+
+def quality_report(st, tracks, sec):
+    """Plain-language checks of one section. Returns a list of text lines."""
+    out = []
+    piano = ("Flow", "Tune", "Melody", "Chord", "Ballad", "Arp")
+    loud = {}
+    for cfg, notes in zip(tracks, sec.notes):
+        if cfg.mute or not notes:
+            continue
+        v = sum(n.vel for n in notes) / float(len(notes)) * cfg.vol / 100.0
+        loud.setdefault(cfg.mode, []).append(v)
+        hi = max(n.pitch for n in notes)
+        lo = min(n.pitch for n in notes)
+        if cfg.mode in ("Melody", "Tune", "Flow", "Arp") and hi > 91:
+            out.append("%s track goes very high (note %d) - may sound thin or sharp. Lower its Octave." % (cfg.mode, hi))
+        if cfg.mode in ("Pad", "Strings", "Chord", "Ballad") and lo < 36:
+            out.append("%s track has very low notes - may sound muddy." % cfg.mode)
+        if cfg.mode in ("Flow", "Tune", "Melody", "Arp"):
+            per = {}
+            for n in notes:
+                b = int(n.start // sec.bpb)
+                per.setdefault(b, []).append((round(n.start - b * sec.bpb, 1), n.pitch))
+            sig = [tuple(sorted(x)) for x in per.values() if len(x) > 2]
+            if len(sig) >= 4 and len(set(sig)) <= len(sig) // 2:
+                out.append("%s track repeats the same bar many times - press GO or raise Population / Variety." % cfg.mode)
+            secs = sec.bars * sec.bpb * 60.0 / st.bpm
+            if secs > 0 and len(notes) / secs > 7.0:
+                out.append("%s track is very busy (%.1f notes/sec). Lower Population." % (cfg.mode, len(notes) / secs))
+    pv = [x for m in piano for x in loud.get(m, [])]
+    bv = loud.get("Bass", [])
+    if pv and bv and max(bv) > max(pv) * 0.95:
+        out.append("Bass is as loud as the piano. Turn the Bass volume down a little.")
+    ch = [(c.root, c.q) for c in sec.chords]
+    for i in range(len(ch) - 2):
+        if ch[i] == ch[i + 1] == ch[i + 2]:
+            out.append("Same chord three bars in a row - press Gen Chords for variety.")
+            break
+    if not out:
+        out.append("Looks good: no obvious problems found in this section.")
+    return out
+
+
+try:
+    from styles_data import TPL as _TPL
+    for _n, _t in _TPL.items():
+        if _n in PRESETS and PRESETS[_n].get("flow") is not None:
+            PRESETS[_n]["flow"]["tpl"] = _t
+except Exception:
+    pass

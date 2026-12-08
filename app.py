@@ -208,6 +208,7 @@ class App:
         self.pop = tk.DoubleVar(value=0.35)
         self.swing = tk.DoubleVar(value=0.0)
         self.human = tk.DoubleVar(value=0.4)
+        self.style = tk.DoubleVar(value=0.8)
         self.seed = tk.StringVar(value="1")
         self.lock = tk.BooleanVar(value=False)
         self.loop = tk.BooleanVar(value=True)
@@ -291,6 +292,13 @@ class App:
         pmenu2 = tk.Menu(pj, tearoff=0, bg=FIELD, fg=FG, activebackground=SEL, activeforeground="#ffffff")
         pmenu2.add_command(label="Save project...", command=self.save_project)
         pmenu2.add_command(label="Open project...", command=self.open_project)
+        pmenu2.add_separator()
+        pmenu2.add_command(label="Quality check (this section)", command=self.quality_check)
+        pmenu2.add_command(label="Add current seed to Favourites", command=self.fav_add)
+        pmenu2.add_command(label="Favourites...", command=self.fav_open)
+        pmenu2.add_separator()
+        pmenu2.add_command(label="Save learned style...", command=self.style_save)
+        pmenu2.add_command(label="Load style...", command=self.style_load)
         pj.config(menu=pmenu2)
         pj.pack(side="left", padx=(0, 8))
         tk.Button(rf, text="Library", command=self.open_library, bg=FIELD, fg=FG, relief="flat", bd=0,
@@ -398,7 +406,7 @@ class App:
         inl(r1, "Bars", combo(self.bars, [4, 8, 16, 32], 4, self.regen_same))
         inl(r1, "Beats/bar", combo(self.bpb, [3, 4, 5, 6], 4, self.regen_same))
         inl(r1, "Notes/beat", combo(self.npb, [1, 2, 3, 4], 4, self.regen_same))
-        inl(r1, "Chords", combo(self.ext, ["Triads", "7th chords"], 10, self.regen_same))
+        inl(r1, "Chords", combo(self.ext, ["Triads", "7th chords", "Rich 9ths"], 10, self.regen_same))
 
         r2 = ttk.Frame(ctl)
         r2.pack(anchor="w", pady=(6, 0), fill="x")
@@ -406,6 +414,7 @@ class App:
         inl(r2, "Population", slider(self.pop))
         inl(r2, "Swing", slider(self.swing))
         inl(r2, "Humanize", slider(self.human))
+        inl(r2, "Style", slider(self.style))
 
         def seed_box(f):
             box = ttk.Frame(f)
@@ -553,7 +562,7 @@ class App:
             bpb=geti(self.bpb, 4), npb=geti(self.npb, 2),
             complexity=float(self.cx.get()), population=float(self.pop.get()),
             swing=float(self.swing.get()), humanize=float(self.human.get()),
-            sevenths=self.ext.get() != "Triads", progs=(None if self.variety.get() in ("Medium", "High") else self.cur_progs), flow=self.flow_profile, vel_shift=self.vel_shift, clean=(self.notes_mode.get() == "Clean"),
+            sevenths=self.ext.get() != "Triads", rich=self.ext.get().startswith("Rich"), style_strength=float(self.style.get()), progs=(None if self.variety.get() in ("Medium", "High") else self.cur_progs), flow=self.flow_profile, vel_shift=self.vel_shift, clean=(self.notes_mode.get() == "Clean"),
             pedal=bool(self.pedal_on.get()), expr=bool(self.expr_on.get()))
 
     def sync_track(self, i):
@@ -1065,7 +1074,7 @@ class App:
             "ui": {"key": self.key.get(), "scale": self.scale.get(), "bpm": int(self.bpm.get()),
                    "bars": int(self.bars.get()), "bpb": int(self.bpb.get()), "npb": int(self.npb.get()),
                    "ext": self.ext.get(), "cx": float(self.cx.get()), "pop": float(self.pop.get()),
-                   "swing": float(self.swing.get()), "human": float(self.human.get()),
+                   "swing": float(self.swing.get()), "human": float(self.human.get()), "style": float(self.style.get()),
                    "seed": self.seed.get(), "lock": bool(self.lock.get()), "length": self.length.get(),
                    "structure": self.structure.get(), "layers": self.layers.get(),
                    "notes_mode": self.notes_mode.get(), "variety": self.variety.get(),
@@ -1117,7 +1126,7 @@ class App:
         self.stop()
         pairs = [(self.key, "key"), (self.scale, "scale"), (self.bpm, "bpm"), (self.bars, "bars"),
                  (self.bpb, "bpb"), (self.npb, "npb"), (self.ext, "ext"), (self.cx, "cx"), (self.pop, "pop"),
-                 (self.swing, "swing"), (self.human, "human"), (self.seed, "seed"), (self.lock, "lock"),
+                 (self.swing, "swing"), (self.human, "human"), (self.style, "style"), (self.seed, "seed"), (self.lock, "lock"),
                  (self.length, "length"), (self.structure, "structure"), (self.layers, "layers"),
                  (self.notes_mode, "notes_mode"), (self.variety, "variety"), (self.main_vol, "main_vol"),
                  (self.pedal_on, "pedal"), (self.expr_on, "expr"), (self.song_mode, "song_mode")]
@@ -1941,8 +1950,114 @@ class App:
         for i in range(engine.NUM_TRACKS):
             self.sync_track(i)
         self.go()
-        self.status.config(text="Learned from %s: %.1f notes/sec, notes last ~%.1f s. Press GO for new variations." % (
-            os.path.basename(path), prof["rate"], prof["mid_dur"]))
+        self.status.config(text="Learned from %s: %d bar patterns, %.1f notes/sec. Style slider = how closely it follows them. GO for new variations." % (
+            os.path.basename(path), len(prof.get("tpl", [])), prof["rate"]))
+
+    def quality_check(self):
+        sec = self.current()
+        if sec is None:
+            return
+        for i in range(engine.NUM_TRACKS):
+            self.sync_track(i)
+        lines = engine.quality_report(self.settings(), self.tracks, sec)
+        messagebox.showinfo("Quality check", "\n\n".join(lines))
+
+    FAV_PATH = os.path.join(os.path.expanduser("~"), "calmcomposer_favourites.json")
+
+    def _favs(self):
+        try:
+            with open(self.FAV_PATH, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return []
+
+    def fav_add(self):
+        if self.current() is None:
+            return
+        favs = self._favs()
+        favs.append({"seed": self.seed.get(), "preset": self.active, "key": self.key.get(),
+                     "scale": self.scale.get(), "bpm": int(self.bpm.get()), "ext": self.ext.get()})
+        try:
+            with open(self.FAV_PATH, "w", encoding="utf-8") as f:
+                json.dump(favs, f)
+            self.status.config(text="Saved to Favourites (%d total). Project > Favourites... to reload." % len(favs))
+        except Exception as ex:
+            messagebox.showerror("Favourites", str(ex))
+
+    def fav_open(self):
+        favs = self._favs()
+        if not favs:
+            messagebox.showinfo("Favourites", "No favourites yet. Use Project > Add current seed to Favourites.")
+            return
+        w = tk.Toplevel(self.root)
+        w.title("Favourites")
+        w.configure(bg=BG)
+        lb = tk.Listbox(w, width=60, height=12, bg=FIELD, fg=FG, selectbackground=SEL, highlightthickness=0)
+        for f in favs:
+            lb.insert("end", "%s | %s %s | %d bpm | seed %s" % (f.get("preset") or "-", f["key"], f["scale"], f["bpm"], f["seed"]))
+        lb.pack(padx=8, pady=8)
+
+        def load():
+            k = lb.curselection()
+            if not k:
+                return
+            f = favs[k[0]]
+            if f.get("preset") in engine.PRESETS:
+                self.apply_preset(f["preset"])
+            self.key.set(f["key"])
+            self.scale.set(f["scale"])
+            self.bpm.set(f["bpm"])
+            self.ext.set(f.get("ext", "Triads"))
+            self.seed.set(f["seed"])
+            old = self.lock.get()
+            self.lock.set(True)
+            self.go()
+            self.lock.set(old)
+            w.destroy()
+
+        def delete():
+            k = lb.curselection()
+            if not k:
+                return
+            del favs[k[0]]
+            with open(self.FAV_PATH, "w", encoding="utf-8") as fh:
+                json.dump(favs, fh)
+            lb.delete(k[0])
+
+        bf = tk.Frame(w, bg=BG)
+        bf.pack(pady=(0, 8))
+        ttk.Button(bf, text="Load", command=load).pack(side="left", padx=4)
+        ttk.Button(bf, text="Delete", command=delete).pack(side="left", padx=4)
+
+    def style_save(self):
+        if not self.flow_profile:
+            messagebox.showinfo("Save style", "No learned style yet. Use Learn from MIDI first (or pick a Flow preset).")
+            return
+        path = filedialog.asksaveasfilename(title="Save style", defaultextension=".calmstyle",
+                                            filetypes=[("CalmComposer style", "*.calmstyle")])
+        if not path:
+            return
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"flow": self.flow_profile, "scale": self.scale.get(), "bpm": int(self.bpm.get())}, f)
+        self.status.config(text="Style saved: %s" % os.path.basename(path))
+
+    def style_load(self):
+        path = filedialog.askopenfilename(title="Load style", filetypes=[("CalmComposer style", "*.calmstyle")])
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            self.flow_profile = d["flow"]
+        except Exception as ex:
+            messagebox.showerror("Load style", "Could not load: %s" % ex)
+            return
+        self.scale.set(d.get("scale", "Major"))
+        if d.get("bpm"):
+            self.bpm.set(int(d["bpm"]))
+        self.tv[0]["mode"].set("Flow")
+        self.sync_track(0)
+        self.go()
 
     def open_tree(self):
         t = getattr(self, "tree_win", None)

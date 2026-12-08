@@ -31,11 +31,16 @@ EXTRA_TXT = "major 5th - its raised note pulls strongly home"
 ANGLES = {2: 90, 6: 30, 5: -30, 4: -90, 3: -150, 1: 150}
 
 
+NUM_SUFFIX = {"": "", "m": "", "dim": "\u00b0", "aug": "+", "7": "7", "maj7": "maj7", "m7": "7",
+              "m7b5": "\u00f87", "dim7": "\u00b07", "6": "6", "m6": "6", "add9": "add9", "madd9": "add9",
+              "sus2": "sus2", "sus4": "sus4"}
+
+
 def numeral(d, ch):
     r = engine.ROMAN[d]
-    if ch.q.startswith("m") or ch.q.startswith("dim"):
+    if ch.q in ("m", "m6", "m7", "madd9", "m7b5") or ch.q.startswith("dim"):
         r = r.lower()
-    return r + ("\u00b0" if ch.q.startswith("dim") else "")
+    return r + NUM_SUFFIX.get(ch.q, "")
 
 
 class ChordTree:
@@ -81,7 +86,7 @@ class ChordTree:
         return self.app.settings()
 
     def minor_like(self):
-        return engine.degree_chord(self.st(), 0, False).q == "m"
+        return engine.degree_chord(self.st(), 0, False).q == "m"   # tonic quality (triad is enough)
 
     def build_nodes(self, w, h):
         st = self.st()
@@ -89,16 +94,19 @@ class ChordTree:
         r = 140
         txts = MINOR_TXT if self.minor_like() else MAJOR_TXT
         self.nodes = []
-        tonic = engine.degree_chord(st, 0, False)
-        self.nodes.append((cx, cy, tonic, engine.chord_label(st, tonic), numeral(0, tonic), txts[0], 30))
+        sev = bool(st.sevenths)
+        big, small = (36, 28) if sev else (30, 22)
+        tonic = engine.degree_chord(st, 0, sev)
+        self.nodes.append((cx, cy, tonic, engine.chord_label(st, tonic), numeral(0, tonic), txts[0], big))
         for d, ang in ANGLES.items():
-            ch = engine.degree_chord(st, d, False)
+            ch = engine.degree_chord(st, d, sev)
             x = cx + r * math.cos(math.radians(ang))
             y = cy - r * math.sin(math.radians(ang))
-            self.nodes.append((x, y, ch, engine.chord_label(st, ch), numeral(d, ch), txts[d], 22))
+            self.nodes.append((x, y, ch, engine.chord_label(st, ch), numeral(d, ch), txts[d], small))
         if self.minor_like():
-            ex = engine.Chord(7, "")
-            self.nodes.append((cx, cy + r + 62, ex, engine.chord_label(st, ex), "V", EXTRA_TXT, 20))
+            ex = engine.Chord(7, "7" if sev else "")
+            self.nodes.append((cx, cy + r + 62, ex, engine.chord_label(st, ex), "V7" if sev else "V", EXTRA_TXT,
+                               small - 2))
 
     def node_for(self, chord):
         for n in self.nodes:
@@ -250,6 +258,11 @@ class ChordTree:
     def poll(self):
         if not self.alive:
             return
+        sev = bool(self.st().sevenths)
+        if sev != getattr(self, "last_sev", sev):
+            self.last_sev = sev
+            self.draw()
+        self.last_sev = sev
         ch = self.playing_chord()
         key = (ch.root, ch.q) if ch is not None else None
         if key != self.last_play:
