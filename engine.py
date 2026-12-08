@@ -25,8 +25,12 @@ SCALES = {
 }
 PARENT = {"Pentatonic Major": "Major", "Pentatonic Minor": "Minor"}
 
-_MAJOR = [[0, 5, 3, 4], [0, 4, 5, 3], [3, 4, 2, 5], [0, 2, 3, 4], [0, 3, 0, 4], [5, 3, 0, 4]]
-_MINOR = [[0, 5, 2, 6], [0, 3, 6, 2], [0, 5, 3, 6], [0, 2, 5, 6], [0, 3, 4, 0], [5, 6, 0, 0]]
+_MAJOR = [[0, 5, 3, 4], [0, 4, 5, 3], [3, 4, 2, 5], [0, 2, 3, 4], [0, 3, 0, 4], [5, 3, 0, 4],
+          [0, 2, 5, 4], [0, 5, 1, 4], [3, 0, 4, 5], [0, 3, 5, 4], [5, 2, 3, 0], [0, 4, 3, 0], [1, 4, 0, 5],
+          [0, 2, 3, 0], [3, 5, 0, 4], [0, 4, 5, 2]]
+_MINOR = [[0, 5, 2, 6], [0, 3, 6, 2], [0, 5, 3, 6], [0, 2, 5, 6], [0, 3, 4, 0], [5, 6, 0, 0],
+          [0, 6, 5, 6], [0, 5, 6, 4], [0, 2, 6, 3], [5, 3, 0, 6], [0, 6, 3, 4], [0, 4, 5, 3], [0, 3, 2, 6],
+          [0, 5, 2, 3]]
 _DORIAN = [[0, 3, 0, 3], [0, 3, 6, 0], [0, 6, 3, 0], [0, 3, 2, 6]]
 _LYDIAN = [[0, 1, 0, 1], [0, 1, 4, 0], [0, 4, 1, 0], [0, 1, 5, 0]]
 PROGRESSIONS = {
@@ -35,7 +39,7 @@ PROGRESSIONS = {
     "Dorian": _DORIAN, "Lydian": _LYDIAN,
 }
 
-MODES = ["Melody", "Arp", "Chord", "Ballad", "Flow", "Rhythm", "Pad", "Strings", "Bass", "Drums"]
+MODES = ["Melody", "Tune", "Arp", "Chord", "Ballad", "Flow", "Rhythm", "Pad", "Strings", "Bass", "Drums"]
 
 # General MIDI sounds that suit relaxing music (name -> 0-based program).
 INSTRUMENTS = {
@@ -213,6 +217,7 @@ class Settings:
     flow: object = None    # style profile for the Flow piano mode
     vel_shift: int = 0     # preset-wide velocity offset (softer / stronger)
     clean: bool = False    # only real chord notes (no passing / colour tones)
+    motif_seed: int = 0    # when set, the Tune motif comes from this seed (same tune across sections)
     progs: object = None   # optional list of progressions (a mood overrides the default)
 
 
@@ -394,7 +399,7 @@ def _breathe(notes, cfg, bars, bpb, final, rng):
 # velocity (low, typical, high) per role - soft, relaxing playing
 ROLE_VEL = {"Pad": (25, 36, 48), "Strings": (25, 38, 50), "Chord": (36, 46, 58), "Arp": (36, 46, 58),
             "Rhythm": (36, 46, 58), "Flow": (36, 46, 58), "Bass": (40, 50, 60),
-            "Ballad": (40, 52, 68), "Melody": (46, 58, 72)}
+            "Ballad": (40, 52, 68), "Melody": (46, 58, 72), "Tune": (46, 58, 72)}
 
 
 def gen_track(st, cfg, degrees, rng, bpb, npb, final=False):
@@ -428,7 +433,7 @@ def gen_chords(st, rng, bars):
 
 
 def _track_rng(seed, i, cfg, var=0):
-    v = 0 if cfg.mode in ("Melody", "Arp") else var
+    v = 0 if cfg.mode in ("Melody", "Arp", "Tune") else var
     return random.Random(seed * 131 + i * 17 + cfg.regen * 7919 + v * 104729)
 
 
@@ -533,6 +538,58 @@ def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
                     o += rng.choice([-1, 1])
                 p = fold(scale_pitch(mel, dmap + o, base), -3)
                 add(tm(bi, s), dur * step * 0.95, p, 62 + rng.randrange(0, 14))
+
+    elif mode == "Tune":
+        # A song-like tune: a 2-bar motif, answered and varied in 4-bar phrases, with a breath at the end.
+        mel = SCALES[st.scale]
+        mrng = random.Random(st.motif_seed * 7919 + 13) if st.motif_seed else random.Random(rng.random())
+        f = bpb / 4.0
+        cells = [[(0, 3.0), (3, 1.0)], [(0, 1.5), (1.5, 1.5), (3, 1.0)], [(0.5, 1.0), (1.5, 1.0), (2.5, 1.5)],
+                 [(0, 2.0), (2, 2.0)], [(1, 1.5), (2.5, 1.5)], [(0, 1.0), (1, 1.0), (2, 2.0)],
+                 [(0, 1.5), (2, 2.0)], [(0, 1.0), (1.5, 0.5), (2, 2.0)]]
+        cells = [[(a * f, d * f) for a, d in c] for c in cells]
+
+        def make_bar(prev):
+            cell = mrng.choice(cells)
+            offs, o = [], prev
+            for i in range(len(cell)):
+                if o is None:
+                    o = mrng.choice([0, 2, 4])
+                else:
+                    o = max(-3, min(7, o + mrng.choice([-1, 1, -1, 1, 2, -2])))
+                offs.append(o)
+            return cell, offs
+
+        cell_a, off_a = make_bar(None)
+        cell_b, off_b = make_bar(off_a[-1])
+        off_b[-1] = min((0, 2, 4, 7), key=lambda c: abs(c - off_b[-1]))
+        rise = mrng.choice([1, 2])
+
+        def tune_fold(p):
+            return fold(p, -2, 12)
+
+        for bi, deg in enumerate(degrees):
+            dmap = nearest_degree(mel, deg.root)
+            pos, phrase = bi % 4, bi // 4
+
+            def put(cell, offs, shift=0, vel=60):
+                for (s0, d0), o in zip(cell, offs):
+                    if s0 >= bpb - 0.01:
+                        continue
+                    p = tune_fold(scale_pitch(mel, dmap + o + shift, base))
+                    add(bi * bpb + s0, min(d0, bpb - s0) * 0.95, p, vel + rng.randrange(0, 8))
+
+            if bi == bars - 1:
+                add(bi * bpb, max(1.0, bpb * 0.9), tune_fold(scale_pitch(mel, dmap, base)), 58)
+            elif pos == 0:
+                put(cell_a, off_a)
+            elif pos == 1:
+                put(cell_b, off_b)
+            elif pos == 2:
+                put(cell_a, off_a, shift=1 if phrase % 2 == 0 else rise + 1)
+            else:
+                tgt = 0 if phrase % 2 == 1 else 2
+                add(bi * bpb, bpb * 0.8, tune_fold(scale_pitch(mel, dmap + tgt, base)), 56)
 
     elif mode == "Arp":
         kind = rng.choice(["up", "updown", "walk"])
@@ -893,7 +950,7 @@ STORY_PLANS = {
          ("Main A reprise", "Reprise", 17), ("Outro", "Outro", 18)],
 }
 STORY_DROP = {   # instrument roles that rest in each part
-    "Intro": ("Melody", "Arp", "Rhythm", "Drums", "Chord", "Strings"),
+    "Intro": ("Melody", "Tune", "Arp", "Rhythm", "Drums", "Chord", "Strings"),
     "A": ("Chord", "Strings", "Drums", "Rhythm"),
     "Dev": ("Drums",),
     "B": ("Drums",),
@@ -946,7 +1003,7 @@ def _peak_lift(sec, tracks):
     for i, cfg in enumerate(tracks):
         if not sec.notes[i]:
             continue
-        if cfg.mode in ("Melody", "Flow", "Ballad"):
+        if cfg.mode in ("Melody", "Flow", "Ballad", "Tune"):
             extra = [Note(n.start, n.dur, n.pitch + 12, max(1, int(n.vel * 0.72)))
                      for n in sec.notes[i] if n.pitch + 12 <= 100]
         elif cfg.mode == "Pad":
@@ -1031,7 +1088,8 @@ def build_story(st, tracks, target_sec, home, base_seed):
         else:
             seed, var = base_seed + 101 * (k + 1), k
         wave = 0.9 + 0.2 * (0.5 + 0.5 * math.sin(2 * math.pi * k / 7.0))
-        stk = replace(st, population=max(0.05, min(1.0, st.population * wave)))
+        stk = replace(st, population=max(0.05, min(1.0, st.population * wave)),
+                      motif_seed=base_seed + (7 if kind in ("B", "C") else 0))
         sec = generate_section(stk, tracks, seed, chords, var=var, final=(kind == "Outro"))
         _thin(sec, stk, tracks, STORY_DROP[kind])
         if kind in STORY_VEL:
@@ -1475,3 +1533,10 @@ for _n, _p in PRESETS.items():
         _p["vel"] = 6
     elif _n in ("Uplifting",):
         _p["vel"] = 8
+
+
+# Flow presets get a real tune on the (previously muted) 4th track
+for _n, _p in PRESETS.items():
+    _t = _p.get("tracks")
+    if _t and len(_t) >= 4 and _t[0][0] == "Flow" and _t[3][0] == "Chord":
+        _p["tracks"] = list(_t[:3]) + [("Tune", 0, 5, False)] + list(_t[4:])

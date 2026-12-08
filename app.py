@@ -173,6 +173,7 @@ class App:
         self.layers = tk.StringVar(value="Preset")
         self.structure = tk.StringVar(value="Story")
         self.notes_mode = tk.StringVar(value="Normal")
+        self.variety = tk.StringVar(value="Medium")
         self.platform = tk.StringVar(value="")
         self.length = tk.StringVar(value="3 min")
         self.full = None
@@ -183,6 +184,7 @@ class App:
         self.sel = 0
         self.flow_profile = None
         self.vel_shift = 0
+        self.preset_bpm = 62
         self.preset_mutes = [False] * engine.NUM_TRACKS
         self.undo, self.redo = [], []
         self.tl_z, self.tl_off = 1.0, 0.0
@@ -322,6 +324,9 @@ class App:
         nc.bind("<<ComboboxSelected>>", lambda e: self.on_notes_mode())
         top2 = ttk.Frame(root, padding=(10, 0, 10, 6))
         top2.pack(side="top", fill="x")
+        ttk.Label(top, text="Variety").pack(side="left", padx=(16, 4))
+        ttk.Combobox(top, textvariable=self.variety, values=["Off", "Low", "Medium", "High"], state="readonly",
+                     width=7).pack(side="left")
         ttk.Label(top2, text="Length").pack(side="left", padx=(0, 4))
         ttk.Combobox(top2, textvariable=self.length, values=["3 min", "5 min", "7 min", "10 min", "30 min", "60 min", "120 min"],
                      state="readonly", width=8).pack(side="left")
@@ -533,7 +538,7 @@ class App:
             bpb=geti(self.bpb, 4), npb=geti(self.npb, 2),
             complexity=float(self.cx.get()), population=float(self.pop.get()),
             swing=float(self.swing.get()), humanize=float(self.human.get()),
-            sevenths=self.ext.get() != "Triads", progs=self.cur_progs, flow=self.flow_profile, vel_shift=self.vel_shift, clean=(self.notes_mode.get() == "Clean"))
+            sevenths=self.ext.get() != "Triads", progs=(None if self.variety.get() in ("Medium", "High") else self.cur_progs), flow=self.flow_profile, vel_shift=self.vel_shift, clean=(self.notes_mode.get() == "Clean"))
 
     def sync_track(self, i):
         cfg, v = self.tracks[i], self.tv[i]
@@ -562,6 +567,17 @@ class App:
         self.redraw()
         self.restart_if_playing()
         self.status.config(text="Notes: %s (press Build full track again for the long version)" % self.notes_mode.get())
+
+    def apply_variety(self):
+        lvl = self.variety.get()
+        if lvl == "Off":
+            return
+        d = {"Low": 3, "Medium": 6, "High": 8}[lvl]
+        self.bpm.set(max(40, min(160, self.preset_bpm + random.randint(-d, d))))
+        if lvl == "Medium":
+            self.key.set(random.choice(["C", "D", "E", "F", "G", "A", "A#"]))
+        elif lvl == "High":
+            self.key.set(random.choice(engine.NOTE_NAMES))
 
     def apply_layers(self, redo=True):
         mode = self.layers.get()
@@ -624,6 +640,7 @@ class App:
         self.cur_progs = pr.get("progs")
         self.flow_profile = pr.get("flow")
         self.vel_shift = pr.get("vel", 0)
+        self.preset_bpm = pr["bpm"]
         if pr.get("length"):
             self.length.set("%d min" % pr["length"])
         self.scale.set(pr["scale"])
@@ -671,6 +688,8 @@ class App:
         if seed is None or not self.lock.get():
             seed = random.randrange(1, 999999)
         self.seed.set(str(seed))
+        if not self.lock.get():
+            self.apply_variety()
         for i in range(engine.NUM_TRACKS):
             self.sync_track(i)
         self.sections[self.cur] = engine.generate_section(self.settings(), self.tracks, seed)
