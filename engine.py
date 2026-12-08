@@ -217,6 +217,8 @@ class Settings:
     flow: object = None    # style profile for the Flow piano mode
     vel_shift: int = 0     # preset-wide velocity offset (softer / stronger)
     clean: bool = False    # only real chord notes (no passing / colour tones)
+    pedal: bool = True     # write sustain-pedal (CC64) events for piano tracks
+    expr: bool = True      # write expression (CC11) swells for pad / strings in full tracks
     motif_seed: int = 0    # when set, the Tune motif comes from this seed (same tune across sections)
     progs: object = None   # optional list of progressions (a mood overrides the default)
 
@@ -232,6 +234,8 @@ class Section:
     custom: bool = False  # True once the chords were typed / picked by hand
     final: bool = False   # last bar = held tonic chord (a real ending)
     var: int = 0          # accompaniment variation (chords, pad, bass, drums); the melody ignores it
+    label: str = ""       # part name in a full track (Intro, Main A ...) - written as a MIDI marker
+    kind: str = ""        # part role in a Story build (drives the expression curve)
 
     @property
     def total_beats(self):
@@ -268,8 +272,20 @@ class Chord:
     q: str = ""     # quality, a key of QUALITIES
 
 
+_SHARP_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+_REL_MAJOR = {"Major": 0, "Minor": 3, "Dorian": 10, "Lydian": 7}
+
+
+def uses_sharps(st):
+    """Sharp keys (G D A E B F# C#) spell their chords with sharps (C#m, not Dbm)."""
+    parent = PARENT.get(st.scale, st.scale)
+    maj = (st.key + _REL_MAJOR.get(parent, 0)) % 12
+    return maj in (7, 2, 9, 4, 11, 6, 1)
+
+
 def chord_label(st, chord):
-    return CHORD_NAMES[(st.key + chord.root) % 12] + chord.q
+    names = _SHARP_NAMES if uses_sharps(st) else CHORD_NAMES
+    return names[(st.key + chord.root) % 12] + chord.q
 
 
 def parse_chord(st, text):
@@ -1101,6 +1117,7 @@ def build_story(st, tracks, target_sec, home, base_seed):
             _peak_lift(sec, tracks)
         _story_polish(sec, tracks, kind, plan[k - 1][1] if k > 0 else None,
                       plan[k + 1][1] if k + 1 < len(plan) else None)
+        sec.label, sec.kind = label, kind
         sections.append(sec)
         span = b * bar_sec
         parts.append((label, kind, b, acc, acc + span))
@@ -1181,6 +1198,7 @@ def build_arrangement(st, tracks, target_sec, home, base_seed, story=False):
             _thin(sec, stk, tracks, ("Rhythm", "Drums"))
             _ramp(sec, 1.0, 0.8)
         _arc(sec, tracks, sum(x.total_beats for x in sections), sum(sizes) * st.bpb)
+        sec.label = PART_NAMES[kind]
         sections.append(sec)
         span = b * bar_sec
         parts.append((PART_NAMES[kind], kind, b, acc, acc + span))
@@ -1214,18 +1232,69 @@ def _chunk(events, end_tick):
     return b"MTrk" + struct.pack(">I", len(data)) + bytes(data)
 
 
-def to_midi(sections, st, tracks, master=100) -> bytes:
+PEDAL_MODES = ("Flow", "Tune", "Melody", "Ballad", "Arp", "Chord", "Rhythm")
+EXPR_LEVELS = {"Intro": (70, 100), "A": (100, 100), "Dev": (100, 108), "B": (104, 108), "C": (104, 108),
+               "Peak": (108, 127), "Release": (112, 96), "Break": (96, 88), "Reprise": (96, 102),
+               "Outro": (100, 55)}
+
+
+def cc_events(sections, st, cfg):
+    """Control-change events for one track: [(beat, controller, value)].
+    Sustain pedal (CC64) re-pressed on every chord change for piano tracks, and expression
+    (CC11) swells for pad / strings that follow the story of a full track."""
+    ev = []
+    total = float(sum(s.total_beats for s in sections))
+    if st.pedal and cfg.mode in PEDAL_MODES and cfg.program <= 7 and total > 0:
+        offset, prev = 0.0, None
+        down_at = None
+        for sec in sections:
+            for bar, ch in enumerate(sec.chords):
+                t = offset + bar * sec.bpb
+                key = (ch.root, ch.q)
+                if prev is None:
+                    ev.append((0.0, 64, 127))
+                    down_at = t
+                elif key != prev or t - down_at >= 2 * sec.bpb - 1e-6:
+                    ev.append((max(0.0, t - 0.04), 64, 0))
+                    ev.append((t + 0.06, 64, 127))
+                    down_at = t
+                prev = key
+            offset += sec.total_beats
+        ev.append((total, 64, 0))
+    if st.expr and cfg.mode in ("Pad", "Strings") and len(sections) > 1:
+        offset = 0.0
+        for sec in sections:
+            lv = EXPR_LEVELS.get(sec.kind)
+            n = max(1, int(sec.total_beats))
+            for k in range(n + 1 if sec is sections[-1] else n):
+                f = k / float(n)
+                if lv:
+                    v = lv[0] + (lv[1] - lv[0]) * f
+                else:
+                    v = 58 + 69 * arc_density((offset + f * sec.total_beats) / total)
+                ev.append((offset + k, 11, int(max(1, min(127, v)))))
+            offset += sec.total_beats
+    return ev
+
+
+def to_midi(sections, st, tracks, master=100, only=None) -> bytes:
     total_beats = sum(s.total_beats for s in sections)
     end_tick = int(total_beats * PPQ)
     tempo = int(60_000_000 / st.bpm)
-    chunks = [_chunk([
+    head = [
         (0, 0, _meta(0x03, b"CalmComposer")),
         (0, 0, _meta(0x51, tempo.to_bytes(3, "big"))),
         (0, 0, _meta(0x58, bytes([sections[0].bpb, 2, 24, 8]))),
-    ], end_tick)]
+    ]
+    off = 0.0
+    for sec in sections:        # part names show up as markers / locators in a DAW
+        if sec.label:
+            head.append((int(round(off * PPQ)), 0, _meta(0x06, sec.label.encode("latin-1", "replace"))))
+        off += sec.total_beats
+    chunks = [_chunk(head, end_tick)]
     ok = audible(tracks)
     for i, cfg in enumerate(tracks):
-        if not ok[i]:
+        if not ok[i] or (only is not None and i != only):
             continue
         ch = channel_of(i, cfg)
         ev = [(0, 0, _meta(0x03, ("Track %d %s" % (i + 1, cfg.mode)).encode()))]
@@ -1233,6 +1302,8 @@ def to_midi(sections, st, tracks, master=100) -> bytes:
             ev.append((0, -1, bytes([0xC0 | ch, cfg.program])))
         ev.append((0, -1, bytes([0xB0 | ch, 10, max(0, min(127, cfg.pan))])))
         ev.append((0, -1, bytes([0xB0 | ch, 7, max(0, min(127, master))])))
+        for beat, cc, val in cc_events(sections, st, cfg):
+            ev.append((int(round(beat * PPQ)), -1 if val else 0, bytes([0xB0 | ch, cc, val])))
         count = 0
         offset = 0.0
         for sec in sections:
@@ -1260,6 +1331,8 @@ def to_messages(sections, st, tracks, master=100):
         ch = channel_of(i, cfg)
         msgs.append((0.0, -1, 0xB0 | ch, 10, max(0, min(127, cfg.pan)), i))
         msgs.append((0.0, -1, 0xB0 | ch, 7, max(0, min(127, master)), i))
+        for beat, cc, val in cc_events(sections, st, cfg):
+            msgs.append((beat * spb, -1 if val else 0, 0xB0 | ch, cc, val, i))
     for sec in sections:
         for i, cfg in enumerate(tracks):
             ch = channel_of(i, cfg)

@@ -5,6 +5,7 @@ piano + nature and relaxing lofi.
 synth) and MIDI export for your DAW.
 """
 import copy
+import dataclasses
 import json
 import os
 import random
@@ -78,6 +79,7 @@ class WinMidi:
 
     def silence(self):
         for ch in range(16):
+            self.send(0xB0 | ch, 64, 0)
             self.send(0xB0 | ch, 123, 0)
             self.send(0xB0 | ch, 120, 0)
 
@@ -174,6 +176,8 @@ class App:
         self.structure = tk.StringVar(value="Story")
         self.notes_mode = tk.StringVar(value="Normal")
         self.variety = tk.StringVar(value="Medium")
+        self.pedal_on = tk.BooleanVar(value=True)
+        self.expr_on = tk.BooleanVar(value=True)
         self.platform = tk.StringVar(value="")
         self.length = tk.StringVar(value="3 min")
         self.full = None
@@ -276,8 +280,19 @@ class App:
         menu.add_command(label="This section (MIDI)", command=lambda: self.export(False))
         menu.add_command(label="Whole song A-F (MIDI)", command=lambda: self.export(True))
         menu.add_command(label="Full track (MIDI)", command=self.export_full)
+        menu.add_command(label="Each track as its own MIDI file (stems)...", command=self.export_stems)
+        menu.add_separator()
+        menu.add_checkbutton(label="Sustain pedal for piano tracks", variable=self.pedal_on)
+        menu.add_checkbutton(label="Expression swells for pad / strings (full track)", variable=self.expr_on)
         mb.config(menu=menu)
         mb.pack(side="left", padx=(0, 8))
+        pj = tk.Menubutton(rf, text="Project  \u25be", bg=FIELD, fg=FG, relief="flat", bd=0, activebackground=SEL,
+                           activeforeground="#ffffff", font=("Segoe UI", 10), padx=12, pady=6, highlightthickness=0)
+        pmenu2 = tk.Menu(pj, tearoff=0, bg=FIELD, fg=FG, activebackground=SEL, activeforeground="#ffffff")
+        pmenu2.add_command(label="Save project...", command=self.save_project)
+        pmenu2.add_command(label="Open project...", command=self.open_project)
+        pj.config(menu=pmenu2)
+        pj.pack(side="left", padx=(0, 8))
         tk.Button(rf, text="Library", command=self.open_library, bg=FIELD, fg=FG, relief="flat", bd=0,
                   activebackground=SEL, activeforeground="#ffffff", font=("Segoe UI", 10), padx=12, pady=6,
                   highlightthickness=0).pack(side="left")
@@ -538,7 +553,8 @@ class App:
             bpb=geti(self.bpb, 4), npb=geti(self.npb, 2),
             complexity=float(self.cx.get()), population=float(self.pop.get()),
             swing=float(self.swing.get()), humanize=float(self.human.get()),
-            sevenths=self.ext.get() != "Triads", progs=(None if self.variety.get() in ("Medium", "High") else self.cur_progs), flow=self.flow_profile, vel_shift=self.vel_shift, clean=(self.notes_mode.get() == "Clean"))
+            sevenths=self.ext.get() != "Triads", progs=(None if self.variety.get() in ("Medium", "High") else self.cur_progs), flow=self.flow_profile, vel_shift=self.vel_shift, clean=(self.notes_mode.get() == "Clean"),
+            pedal=bool(self.pedal_on.get()), expr=bool(self.expr_on.get()))
 
     def sync_track(self, i):
         cfg, v = self.tracks[i], self.tv[i]
@@ -1011,6 +1027,133 @@ class App:
         with open(path, "wb") as f:
             f.write(engine.to_midi(self.full, self.settings(), self.tracks, self.main_vol.get()))
         self.status.config(text="Saved: " + path)
+
+    def export_stems(self):
+        if self.full:
+            secs, tag = list(self.full), "full"
+        else:
+            secs = [s for s in self.sections if s is not None]
+            tag = "song"
+        if not secs:
+            self.status.config(text="Nothing to export yet - press GO first")
+            return
+        for i in range(engine.NUM_TRACKS):
+            self.sync_track(i)
+        folder = filedialog.askdirectory(title="Choose a folder for the track files")
+        if not folder:
+            return
+        st = self.settings()
+        ok = engine.audible(self.tracks)
+        base = "%s_%s_%s" % (self.active.replace(" + ", "_").replace(" & ", "_").replace(" ", "_"),
+                             self.key.get().replace("#", "s"), tag)
+        written = 0
+        for i, cfg in enumerate(self.tracks):
+            if not ok[i] or not any(sec.notes[i] for sec in secs):
+                continue
+            path = os.path.join(folder, "%s_track%d_%s.mid" % (base, i + 1, cfg.mode))
+            with open(path, "wb") as f:
+                f.write(engine.to_midi(secs, st, self.tracks, self.main_vol.get(), only=i))
+            written += 1
+        self.status.config(text="Saved %d track files in %s" % (written, folder))
+
+    # ---- project save / open -----------------------------------------------------------
+    def save_project(self):
+        for i in range(engine.NUM_TRACKS):
+            self.sync_track(i)
+        data = {
+            "app": "CalmComposer", "version": 1,
+            "ui": {"key": self.key.get(), "scale": self.scale.get(), "bpm": int(self.bpm.get()),
+                   "bars": int(self.bars.get()), "bpb": int(self.bpb.get()), "npb": int(self.npb.get()),
+                   "ext": self.ext.get(), "cx": float(self.cx.get()), "pop": float(self.pop.get()),
+                   "swing": float(self.swing.get()), "human": float(self.human.get()),
+                   "seed": self.seed.get(), "lock": bool(self.lock.get()), "length": self.length.get(),
+                   "structure": self.structure.get(), "layers": self.layers.get(),
+                   "notes_mode": self.notes_mode.get(), "variety": self.variety.get(),
+                   "main_vol": int(self.main_vol.get()), "pedal": bool(self.pedal_on.get()),
+                   "expr": bool(self.expr_on.get()), "song_mode": bool(self.song_mode.get())},
+            "preset": {"name": self.active, "progs": self.cur_progs, "flow": self.flow_profile,
+                       "vel": self.vel_shift, "bpm": self.preset_bpm, "mutes": self.preset_mutes},
+            "tracks": [{"mode": v["mode"].get(), "inst": v["inst"].get(), "oct": int(v["oct"].get()),
+                        "vol": int(float(v["vol"].get())), "pan": int(float(v["pan"].get())),
+                        "mute": bool(v["mute"].get()), "solo": bool(v["solo"].get()),
+                        "regen": self.tracks[i].regen} for i, v in enumerate(self.tv)],
+            "cur": self.cur,
+            "sections": [dataclasses.asdict(x) if x is not None else None for x in self.sections],
+            "full": [dataclasses.asdict(x) for x in self.full] if self.full else None,
+            "full_parts": self.full_parts or [],
+        }
+        name = "%s_%s.calmproject" % (self.active.replace(" + ", "_").replace(" & ", "_").replace(" ", "_"),
+                                      self.key.get().replace("#", "s"))
+        path = filedialog.asksaveasfilename(defaultextension=".calmproject", initialfile=name,
+                                            filetypes=[("CalmComposer project", "*.calmproject")])
+        if not path:
+            return
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        self.status.config(text="Project saved: " + path)
+
+    @staticmethod
+    def _sec_from(d):
+        if d is None:
+            return None
+        d = dict(d)
+        d["chords"] = [engine.Chord(**c) for c in d["chords"]]
+        d["notes"] = [[engine.Note(**n) for n in tr] for tr in d["notes"]]
+        return engine.Section(**d)
+
+    def open_project(self):
+        path = filedialog.askopenfilename(filetypes=[("CalmComposer project", "*.calmproject")])
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            ui, pr = data["ui"], data["preset"]
+            sections = [self._sec_from(x) for x in data["sections"]]
+            full = [self._sec_from(x) for x in data["full"]] if data.get("full") else None
+        except Exception as e:
+            messagebox.showerror("Open project", "This file could not be opened:\n%s" % e)
+            return
+        self.stop()
+        pairs = [(self.key, "key"), (self.scale, "scale"), (self.bpm, "bpm"), (self.bars, "bars"),
+                 (self.bpb, "bpb"), (self.npb, "npb"), (self.ext, "ext"), (self.cx, "cx"), (self.pop, "pop"),
+                 (self.swing, "swing"), (self.human, "human"), (self.seed, "seed"), (self.lock, "lock"),
+                 (self.length, "length"), (self.structure, "structure"), (self.layers, "layers"),
+                 (self.notes_mode, "notes_mode"), (self.variety, "variety"), (self.main_vol, "main_vol"),
+                 (self.pedal_on, "pedal"), (self.expr_on, "expr"), (self.song_mode, "song_mode")]
+        for var, k in pairs:
+            if k in ui:
+                try:
+                    var.set(ui[k])
+                except (tk.TclError, ValueError):
+                    pass
+        self.active = pr.get("name", self.active)
+        self.preset.set(self.active)
+        self.cur_progs = pr.get("progs")
+        self.flow_profile = pr.get("flow")
+        self.vel_shift = pr.get("vel", 0)
+        self.preset_bpm = pr.get("bpm", self.preset_bpm)
+        self.preset_mutes = list(pr.get("mutes", self.preset_mutes))
+        for i, t in enumerate(data["tracks"][:engine.NUM_TRACKS]):
+            v = self.tv[i]
+            for k in ("mode", "inst", "oct", "vol", "pan", "mute", "solo"):
+                try:
+                    v[k].set(t[k])
+                except (tk.TclError, ValueError, KeyError):
+                    pass
+            self.sync_track(i)
+            self.tracks[i].regen = t.get("regen", 0)
+        self.sections = (sections + [None] * 6)[:6]
+        self.cur = min(5, max(0, int(data.get("cur", 0))))
+        self.sec_var.set(self.cur)
+        self.full = full
+        self.full_parts = data.get("full_parts") or []
+        self.undo, self.redo = [], []
+        self.on_main(None) if False else None
+        self.redraw()
+        if self.full:
+            self.show_tl(True)
+        self.status.config(text="Project opened: " + path)
 
     # ---- export ------------------------------------------------------------------------
     def export(self, whole_song):
