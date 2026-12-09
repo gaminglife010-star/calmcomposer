@@ -219,6 +219,7 @@ class Settings:
     clean: bool = False    # only real chord notes (no passing / colour tones)
     pedal: bool = True     # write sustain-pedal (CC64) events for piano tracks
     expr: bool = True      # write expression (CC11) swells for pad / strings in full tracks
+    melody_style: str = "Motif"  # how the Tune track shapes its melody (see MELODY_STYLES)
     style_strength: float = 0.8  # Flow: how often a bar copies the learned rhythm/contour of the reference
     rich: bool = False     # richer chords (9ths / maj7 / add9)
     motif_seed: int = 0    # when set, the Tune motif comes from this seed (same tune across sections)
@@ -480,6 +481,206 @@ def _track_rng(seed, i, cfg, var=0):
     return random.Random(seed * 131 + i * 17 + cfg.regen * 7919 + v * 104729)
 
 
+MELODY_STYLES = ["Motif", "Call & Response", "Slow stepwise", "Sparse", "Arc", "Sequence", "Lullaby",
+                 "Echo", "Pulse", "Wave", "Falling"]
+
+
+def _melody_style(style, st, degrees, rng, bpb, base, add):
+    """Melody shapes for the Tune track. Notes are scale steps around each bar's chord, so they always fit."""
+    import math
+    mel = SCALES[st.scale]
+    bars = len(degrees)
+    f = bpb / 4.0
+    mrng = random.Random(st.motif_seed * 7919 + 13) if st.motif_seed else random.Random(rng.random())
+
+    def fold(p, lo=-5, hi=24):
+        while p > base + hi:
+            p -= 12
+        while p < base + lo:
+            p += 12
+        return p
+
+    def P(bi, o):
+        return fold(scale_pitch(mel, nearest_degree(mel, degrees[bi].root) + o, base), -2, 12)
+
+    def V(x=60):
+        return x + rng.randrange(0, 7)
+
+    def snap(o, tones=(0, 2, 4, 7)):
+        return min(tones, key=lambda c: abs(c - o))
+
+    def end(bi):
+        add(bi * bpb, max(1.0, bpb * 0.9), P(bi, 0), 56)
+
+    def walk(o, n, lo=-3, hi=7, moves=(-1, 1, -1, 1, 2, -2)):
+        out = []
+        for _ in range(n):
+            o = max(lo, min(hi, o + mrng.choice(moves)))
+            out.append(o)
+        return out
+
+    cells = [[(0, 3.0), (3, 1.0)], [(0, 1.5), (1.5, 1.5), (3, 1.0)], [(0.5, 1.0), (1.5, 1.0), (2.5, 1.5)],
+             [(0, 2.0), (2, 2.0)], [(1, 1.5), (2.5, 1.5)], [(0, 1.0), (1, 1.0), (2, 2.0)],
+             [(0, 1.5), (2, 2.0)], [(0, 1.0), (1.5, 0.5), (2, 2.0)]]
+    cells = [[(a * f, d * f) for a, d in c] for c in cells]
+
+    def put(bi, cell, offs, vel=60, shift=0):
+        for (s0, d0), o in zip(cell, offs):
+            if s0 < bpb - 0.01:
+                add(bi * bpb + s0, min(d0, bpb - s0) * 0.95, P(bi, o + shift), V(vel))
+
+    if style == "Call & Response":
+        ca, cb = mrng.choice(cells), mrng.choice(cells)
+        oa = walk(mrng.choice([0, 2, 4]), len(ca))
+        ob = walk(oa[-1], len(cb))
+        for bi in range(bars):
+            pos, ph = bi % 4, bi // 4
+            if bi == bars - 1:
+                end(bi)
+            elif pos == 0:
+                put(bi, ca, oa)                                   # the call
+            elif pos == 1:
+                q = ob[:-1] + [(1, 3, 1, 4)[ph % 4]]               # ends open: a question
+                put(bi, cb, q)
+            elif pos == 2:
+                put(bi, ca, oa, shift=-1 if ph % 2 == 0 else 1)   # the answer starts like the call
+            else:
+                put(bi, cb, ob[:-1] + [0], vel=58)                # and ends settled
+    elif style == "Slow stepwise":
+        o = mrng.choice([0, 2, 4])
+        d = 1
+        for bi in range(bars):
+            if bi == bars - 1:
+                end(bi)
+                continue
+            n = 2 if (bi % 3) else 4
+            for k in range(n):
+                t = k * bpb / float(n)
+                if k == 0 and rng.random() < 0.6:
+                    o = snap(o, (0, 2, 4))
+                else:
+                    if rng.random() < 0.18:
+                        d = -d
+                    if o >= 6:
+                        d = -1
+                    if o <= -2:
+                        d = 1
+                    o += d if rng.random() < 0.85 else 0
+                add(bi * bpb + t, bpb / float(n) * 0.97, P(bi, o), V(56))
+    elif style == "Sparse":
+        for bi in range(bars):
+            if bi == bars - 1:
+                end(bi)
+                continue
+            if bi > 0 and rng.random() < 0.22:
+                continue
+            o = rng.choice((0, 2, 4, 4, 7))
+            t = rng.choice((0.0, 0.0, 1.0 * f))
+            add(bi * bpb + t, min(bpb - t, rng.uniform(2.5, 3.6) * f), P(bi, o), V(54))
+            if rng.random() < 0.35:
+                t2 = 2.5 * f
+                add(bi * bpb + t2, min(bpb - t2, 1.4 * f), P(bi, snap(o + rng.choice((-1, 1, 2)))), V(48))
+    elif style == "Arc":
+        for bi in range(bars):
+            pos, ph = bi % 4, bi // 4
+            if bi == bars - 1:
+                end(bi)
+                continue
+            if pos == 3:
+                add(bi * bpb, bpb * 0.85, P(bi, 2 if ph % 2 == 0 else 0), 56)
+                continue
+            tgt = (0, 2, 4, 2)[pos] if ph % 2 == 0 else (0, 3, 5, 1)[pos]
+            for k, (t, d) in enumerate(((0.0, 1.5), (1.5, 1.0), (2.5, 1.5))):
+                o = tgt + (-1, 0, 1)[k] if pos < 2 else tgt + (1, 0, -1)[k]
+                add(bi * bpb + t * f, d * f * 0.95, P(bi, o), V(58))
+    elif style == "Sequence":
+        shape = mrng.choice(([0, 1, 2], [0, 2, 1], [2, 1, 0], [0, 1, 0]))
+        for bi in range(bars):
+            pos, ph = bi % 4, bi // 4
+            if bi == bars - 1:
+                end(bi)
+                continue
+            if pos == 3:
+                add(bi * bpb, bpb * 0.85, P(bi, 0 if ph % 2 else 2), 56)
+                continue
+            sh = pos * (1 if ph % 2 == 0 else -1)
+            for k, (t, d) in enumerate(((0.0, 1.0), (1.0, 1.0), (2.0, 2.0))):
+                add(bi * bpb + t * f, d * f * 0.95, P(bi, 2 + shape[k] + sh), V(58))
+    elif style == "Lullaby":
+        pent = [0, 2, 4, 7, 9] if st.scale != "Minor" else [0, 3, 5, 7, 10]
+        rhythm = mrng.choice(([(0, 1.5), (1.5, 0.5), (2, 2.0)], [(0, 1.0), (1, 1.0), (2, 2.0)],
+                              [(0, 1.5), (1.5, 1.5), (3, 1.0)]))
+        rhythm = [(a * f, d * f) for a, d in rhythm]
+        idx = mrng.choice([5, 6, 7])
+        pat = []
+        for _ in range(2):
+            bar = []
+            for _r in rhythm:
+                idx = max(3, min(10, idx + mrng.choice([-1, 1, -1, 1, 2, -2])))
+                bar.append(idx)
+            pat.append(bar)
+        for bi in range(bars):
+            if bi == bars - 1:
+                add(bi * bpb, max(1.0, bpb * 0.9), fold(base + pent[0], -2, 12), 56)
+                continue
+            if bi % 4 == 3:
+                add(bi * bpb, bpb * 0.85, fold(base + pent[pat[1][-1] % 5] + 12 * (pat[1][-1] // 5), -2, 12), 54)
+                continue
+            for (s0, d0), ix in zip(rhythm, pat[bi % 2]):
+                if s0 < bpb - 0.01:
+                    p = base + pent[ix % 5] + 12 * (ix // 5) - 12
+                    add(bi * bpb + s0, min(d0, bpb - s0) * 0.95, fold(p, -2, 12), V(58))
+    elif style == "Echo":
+        for bi in range(bars):
+            if bi == bars - 1:
+                end(bi)
+                continue
+            for t in (0.0, 2.0 * f):
+                if t > 0 and rng.random() < 0.3:
+                    continue
+                o = rng.choice((0, 2, 4, 4, 7))
+                p = P(bi, o)
+                add(bi * bpb + t, 1.0 * f, p, V(60))
+                if p + 12 <= base + 26:
+                    add(bi * bpb + t + 1.0 * f, 1.0 * f, p + 12, 34 + rng.randrange(0, 6))   # soft echo
+    elif style == "Pulse":
+        pat = mrng.choice(([0, 2, 4, 2], [0, 4, 2, 4], [2, 0, 2, 4]))
+        for bi in range(bars):
+            if bi == bars - 1:
+                end(bi)
+                continue
+            for k in range(bpb):
+                o = pat[k % 4]
+                add(bi * bpb + k, 0.9, P(bi, o), V(60 if k == 0 else 48))
+    elif style == "Wave":
+        period = max(4, min(16, bars)) * bpb
+        for bi in range(bars):
+            if bi == bars - 1:
+                end(bi)
+                continue
+            for t in (0.0, 2.0 * f):
+                x = bi * bpb + t
+                o = int(round(2.5 * math.sin(2 * math.pi * x / period) + 2.0))
+                if t == 0:
+                    o = snap(o, (0, 2, 4))
+                add(bi * bpb + t, 2.0 * f * 0.97, P(bi, o), V(56))
+    elif style == "Falling":
+        for bi in range(bars):
+            pos = bi % 4
+            if bi == bars - 1:
+                end(bi)
+                continue
+            if pos == 0:
+                o = 6 if (bi // 4) % 2 == 0 else 5
+            if pos == 3:
+                add(bi * bpb, bpb * 0.85, P(bi, 0), 56)
+                continue
+            n = 2 if pos else 3
+            for k in range(n):
+                add(bi * bpb + k * bpb / float(n), bpb / float(n) * 0.96, P(bi, o), V(58))
+                o = max(0, o - (1 if rng.random() < 0.8 else 0))
+
+
 def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
     bars = len(degrees)
     total = bars * bpb
@@ -584,55 +785,58 @@ def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
 
     elif mode == "Tune":
         # A song-like tune: a 2-bar motif, answered and varied in 4-bar phrases, with a breath at the end.
-        mel = SCALES[st.scale]
-        mrng = random.Random(st.motif_seed * 7919 + 13) if st.motif_seed else random.Random(rng.random())
-        f = bpb / 4.0
-        cells = [[(0, 3.0), (3, 1.0)], [(0, 1.5), (1.5, 1.5), (3, 1.0)], [(0.5, 1.0), (1.5, 1.0), (2.5, 1.5)],
-                 [(0, 2.0), (2, 2.0)], [(1, 1.5), (2.5, 1.5)], [(0, 1.0), (1, 1.0), (2, 2.0)],
-                 [(0, 1.5), (2, 2.0)], [(0, 1.0), (1.5, 0.5), (2, 2.0)]]
-        cells = [[(a * f, d * f) for a, d in c] for c in cells]
+        if st.melody_style != "Motif":
+            _melody_style(st.melody_style, st, degrees, rng, bpb, base, add)
+        else:
+            mel = SCALES[st.scale]
+            mrng = random.Random(st.motif_seed * 7919 + 13) if st.motif_seed else random.Random(rng.random())
+            f = bpb / 4.0
+            cells = [[(0, 3.0), (3, 1.0)], [(0, 1.5), (1.5, 1.5), (3, 1.0)], [(0.5, 1.0), (1.5, 1.0), (2.5, 1.5)],
+                     [(0, 2.0), (2, 2.0)], [(1, 1.5), (2.5, 1.5)], [(0, 1.0), (1, 1.0), (2, 2.0)],
+                     [(0, 1.5), (2, 2.0)], [(0, 1.0), (1.5, 0.5), (2, 2.0)]]
+            cells = [[(a * f, d * f) for a, d in c] for c in cells]
 
-        def make_bar(prev):
-            cell = mrng.choice(cells)
-            offs, o = [], prev
-            for i in range(len(cell)):
-                if o is None:
-                    o = mrng.choice([0, 2, 4])
+            def make_bar(prev):
+                cell = mrng.choice(cells)
+                offs, o = [], prev
+                for i in range(len(cell)):
+                    if o is None:
+                        o = mrng.choice([0, 2, 4])
+                    else:
+                        o = max(-3, min(7, o + mrng.choice([-1, 1, -1, 1, 2, -2])))
+                    offs.append(o)
+                return cell, offs
+
+            cell_a, off_a = make_bar(None)
+            cell_b, off_b = make_bar(off_a[-1])
+            off_b[-1] = min((0, 2, 4, 7), key=lambda c: abs(c - off_b[-1]))
+            rise = mrng.choice([1, 2])
+
+            def tune_fold(p):
+                return fold(p, -2, 12)
+
+            for bi, deg in enumerate(degrees):
+                dmap = nearest_degree(mel, deg.root)
+                pos, phrase = bi % 4, bi // 4
+
+                def put(cell, offs, shift=0, vel=60):
+                    for (s0, d0), o in zip(cell, offs):
+                        if s0 >= bpb - 0.01:
+                            continue
+                        p = tune_fold(scale_pitch(mel, dmap + o + shift, base))
+                        add(bi * bpb + s0, min(d0, bpb - s0) * 0.95, p, vel + rng.randrange(0, 8))
+
+                if bi == bars - 1:
+                    add(bi * bpb, max(1.0, bpb * 0.9), tune_fold(scale_pitch(mel, dmap, base)), 58)
+                elif pos == 0:
+                    put(cell_a, off_a)
+                elif pos == 1:
+                    put(cell_b, off_b)
+                elif pos == 2:
+                    put(cell_a, off_a, shift=1 if phrase % 2 == 0 else rise + 1)
                 else:
-                    o = max(-3, min(7, o + mrng.choice([-1, 1, -1, 1, 2, -2])))
-                offs.append(o)
-            return cell, offs
-
-        cell_a, off_a = make_bar(None)
-        cell_b, off_b = make_bar(off_a[-1])
-        off_b[-1] = min((0, 2, 4, 7), key=lambda c: abs(c - off_b[-1]))
-        rise = mrng.choice([1, 2])
-
-        def tune_fold(p):
-            return fold(p, -2, 12)
-
-        for bi, deg in enumerate(degrees):
-            dmap = nearest_degree(mel, deg.root)
-            pos, phrase = bi % 4, bi // 4
-
-            def put(cell, offs, shift=0, vel=60):
-                for (s0, d0), o in zip(cell, offs):
-                    if s0 >= bpb - 0.01:
-                        continue
-                    p = tune_fold(scale_pitch(mel, dmap + o + shift, base))
-                    add(bi * bpb + s0, min(d0, bpb - s0) * 0.95, p, vel + rng.randrange(0, 8))
-
-            if bi == bars - 1:
-                add(bi * bpb, max(1.0, bpb * 0.9), tune_fold(scale_pitch(mel, dmap, base)), 58)
-            elif pos == 0:
-                put(cell_a, off_a)
-            elif pos == 1:
-                put(cell_b, off_b)
-            elif pos == 2:
-                put(cell_a, off_a, shift=1 if phrase % 2 == 0 else rise + 1)
-            else:
-                tgt = 0 if phrase % 2 == 1 else 2
-                add(bi * bpb, bpb * 0.8, tune_fold(scale_pitch(mel, dmap + tgt, base)), 56)
+                    tgt = 0 if phrase % 2 == 1 else 2
+                    add(bi * bpb, bpb * 0.8, tune_fold(scale_pitch(mel, dmap + tgt, base)), 56)
 
     elif mode == "Arp":
         kind = rng.choice(["up", "updown", "walk"])

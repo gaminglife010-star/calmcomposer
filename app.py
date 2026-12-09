@@ -209,6 +209,7 @@ class App:
         self.swing = tk.DoubleVar(value=0.0)
         self.human = tk.DoubleVar(value=0.4)
         self.style = tk.DoubleVar(value=0.8)
+        self.mstyle = tk.StringVar(value="Motif")
         self.seed = tk.StringVar(value="1")
         self.lock = tk.BooleanVar(value=False)
         self.loop = tk.BooleanVar(value=True)
@@ -406,6 +407,7 @@ class App:
         inl(r1, "Bars", combo(self.bars, [4, 8, 16, 32], 4, self.regen_same))
         inl(r1, "Beats/bar", combo(self.bpb, [3, 4, 5, 6], 4, self.regen_same))
         inl(r1, "Notes/beat", combo(self.npb, [1, 2, 3, 4], 4, self.regen_same))
+        inl(r1, "Tune style", combo(self.mstyle, engine.MELODY_STYLES, 15, self.regen_same))
         inl(r1, "Chords", combo(self.ext, ["Triads", "7th chords", "Rich 9ths"], 10, self.regen_same))
 
         r2 = ttk.Frame(ctl)
@@ -562,7 +564,7 @@ class App:
             bpb=geti(self.bpb, 4), npb=geti(self.npb, 2),
             complexity=float(self.cx.get()), population=float(self.pop.get()),
             swing=float(self.swing.get()), humanize=float(self.human.get()),
-            sevenths=self.ext.get() != "Triads", rich=self.ext.get().startswith("Rich"), style_strength=float(self.style.get()), progs=(None if self.variety.get() in ("Medium", "High") else self.cur_progs), flow=self.flow_profile, vel_shift=self.vel_shift, clean=(self.notes_mode.get() == "Clean"),
+            sevenths=self.ext.get() != "Triads", rich=self.ext.get().startswith("Rich"), style_strength=float(self.style.get()), melody_style=self.mstyle.get(), progs=(None if self.variety.get() in ("Medium", "High") else self.cur_progs), flow=self.flow_profile, vel_shift=self.vel_shift, clean=(self.notes_mode.get() == "Clean"),
             pedal=bool(self.pedal_on.get()), expr=bool(self.expr_on.get()))
 
     def sync_track(self, i):
@@ -1074,7 +1076,7 @@ class App:
             "ui": {"key": self.key.get(), "scale": self.scale.get(), "bpm": int(self.bpm.get()),
                    "bars": int(self.bars.get()), "bpb": int(self.bpb.get()), "npb": int(self.npb.get()),
                    "ext": self.ext.get(), "cx": float(self.cx.get()), "pop": float(self.pop.get()),
-                   "swing": float(self.swing.get()), "human": float(self.human.get()), "style": float(self.style.get()),
+                   "swing": float(self.swing.get()), "human": float(self.human.get()), "style": float(self.style.get()), "mstyle": self.mstyle.get(),
                    "seed": self.seed.get(), "lock": bool(self.lock.get()), "length": self.length.get(),
                    "structure": self.structure.get(), "layers": self.layers.get(),
                    "notes_mode": self.notes_mode.get(), "variety": self.variety.get(),
@@ -1126,7 +1128,7 @@ class App:
         self.stop()
         pairs = [(self.key, "key"), (self.scale, "scale"), (self.bpm, "bpm"), (self.bars, "bars"),
                  (self.bpb, "bpb"), (self.npb, "npb"), (self.ext, "ext"), (self.cx, "cx"), (self.pop, "pop"),
-                 (self.swing, "swing"), (self.human, "human"), (self.style, "style"), (self.seed, "seed"), (self.lock, "lock"),
+                 (self.swing, "swing"), (self.human, "human"), (self.style, "style"), (self.mstyle, "mstyle"), (self.seed, "seed"), (self.lock, "lock"),
                  (self.length, "length"), (self.structure, "structure"), (self.layers, "layers"),
                  (self.notes_mode, "notes_mode"), (self.variety, "variety"), (self.main_vol, "main_vol"),
                  (self.pedal_on, "pedal"), (self.expr_on, "expr"), (self.song_mode, "song_mode")]
