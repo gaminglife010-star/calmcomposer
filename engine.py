@@ -467,6 +467,8 @@ def gen_track(st, cfg, degrees, rng, bpb, npb, final=False):
     notes = _breathe(notes, cfg, len(degrees), bpb, final, random.Random(rng.random()))
     if getattr(st, "clean", False) and cfg.mode != "Drums":
         notes = _clean_notes(notes, st, degrees, bpb)
+    if st.motion_feel != "Off" and cfg.mode in ("Arp", "Tune", "Flow"):
+        notes = _trim_same_pitch(notes)
     if cfg.mode in ("Tune", "Melody") and st.motif_text.strip():
         notes = _apply_motif(notes, st, len(degrees), bpb)
     r = ROLE_VEL.get(cfg.mode)
@@ -1019,14 +1021,22 @@ def _motion_two_bars(feel, no):
                 nxt = ts[k + 1] if k + 1 < len(ts) else 4.0
                 ev.append((t, min(4.0, nxt - t + 1.0), ix[k], vv(52, 56) if k == 0 else vv(42, 50)))
         elif feel == "Espressivo":
-            if b == 0:
-                ts = [0, 1, 2, 2.5, 3, 3.5]
+            if b == 0:        # a swell that climbs
+                n = r.choice((4, 5, 6, 7))
+                ts = sorted(set([0.0] + r.sample([0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5], n - 1)))
+                x = r.choice((0, 0, 1))
                 for k, t in enumerate(ts):
-                    ev.append((t, 1.2, min(8, k), 40 + k * 4))
-            else:
-                ts = [0, 1.5, 2, 3]
+                    nxt = ts[k + 1] if k + 1 < len(ts) else 4.0
+                    ev.append((t, min(2.0, nxt - t + 0.7), min(8, x), 40 + int(22.0 * k / max(1, len(ts) - 1))))
+                    x += r.choice((1, 1, 2))
+            else:             # and falls back
+                n = r.choice((3, 4, 5))
+                ts = sorted(set([0.0] + r.sample([1.0, 1.5, 2.0, 2.5, 3.0], n - 1)))
+                x = r.choice((4, 5, 6))
                 for k, t in enumerate(ts):
-                    ev.append((t, 1.5 if k < 3 else 2.5, max(0, 5 - k * 2), 58 - k * 5))
+                    nxt = ts[k + 1] if k + 1 < len(ts) else 4.0
+                    ev.append((t, min(2.5, nxt - t + 0.8), max(0, x), 60 - int(16.0 * k / max(1, len(ts) - 1))))
+                    x -= r.choice((1, 2, 2))
         elif feel == "Moderato":
             base = walk(8, 0, 6, r.choice((0, 1)), 0.6)
             for k in range(8):
@@ -1046,7 +1056,10 @@ def _motion_two_bars(feel, no):
                 for k in range(6):
                     ev.append((1.0 + k * 0.5, 0.8, ix[k], 44 + k * 3))
             else:
-                ev += [(0.0, 2.0, 0, 52), (2.0, 1.0, 3, 46), (3.0, 1.0, 2, 44)]
+                ts = sorted(r.sample([2.0, 2.5, 3.0, 3.5], r.choice((2, 3))))
+                ev.append((0.0, 2.0, r.choice((0, 0, 1)), 52))
+                for t in ts:
+                    ev.append((t, 1.0, r.choice((1, 2, 3, 4)), vv(42, 48)))
         elif feel == "Jazz Soft":
             ts = sorted(set([r.choice((0.0, 0.5))] + r.sample([1.5, 2.0, 2.5, 3.5], r.choice((2, 3)))))
             ix = [r.choice((0, 2, 3, 4, 5, 6)) for _ in ts]
@@ -1062,15 +1075,33 @@ def _motion_two_bars(feel, no):
         elif feel == "Emotive":
             pk = r.choice((4, 5, 6))
             if b == 0:
-                ev = [(0.0, 1.5, 0, 48), (1.5, 0.5, 1, 46), (2.0, 1.0, 2, 52), (3.0, 1.0, pk, 58)]
+                rh = r.choice(([(0.0, 1.5), (1.5, 0.5), (2.0, 1.0), (3.0, 1.0)],
+                               [(0.0, 1.0), (1.0, 1.0), (2.0, 1.5), (3.5, 0.5)],
+                               [(0.0, 2.0), (2.0, 1.0), (3.0, 1.0)],
+                               [(0.0, 1.5), (1.5, 1.5), (3.0, 1.0)]))
+                ix = [r.choice((0, 0, 1))]
+                for _ in rh[1:-1]:
+                    ix.append(min(pk - 1, ix[-1] + r.choice((1, 1, 2))))
+                ix.append(pk)
+                ev = [(t, d, i_, 46 + k * 4) for k, ((t, d), i_) in enumerate(zip(rh, ix))]
             else:
-                ev = [(0.0, 2.0, pk, 60), (2.0, 1.0, pk - 2, 52), (3.0, 1.0, r.choice((1, 2)), 46)]
+                rh = r.choice(([(0.0, 2.0), (2.0, 1.0), (3.0, 1.0)], [(0.0, 1.5), (1.5, 1.5), (3.0, 1.0)],
+                               [(0.0, 1.0), (1.0, 1.0), (2.0, 2.0)], [(0.0, 3.0), (3.0, 1.0)]))
+                ix = [pk] + [max(0, pk - r.choice((1, 2, 3))) for _ in rh[1:-1]] + [r.choice((0, 1, 2))]
+                ev = [(t, d, i_, 60 - k * 6) for k, ((t, d), i_) in enumerate(zip(rh, ix))]
         else:  # Avant Garde
             n = r.choice((4, 5, 6))
             ts = sorted(r.sample([x * 0.25 for x in range(0, 15)], n))
             for k, t in enumerate(ts):
                 nxt = ts[k + 1] if k + 1 < len(ts) else 4.0
                 ev.append((t, min(2.0, max(0.5, nxt - t)), r.choice((0, 2, 4, 6)), vv(38, 54)))
+        ev.sort()
+        for k, (t, d, i_, v_) in enumerate(ev):     # a note must stop before the same note is played again
+            for t2, _d2, i2, _v2 in ev[k + 1:]:
+                if i2 == i_ and t2 > t:
+                    d = min(d, max(0.25, t2 - t - 0.05))
+                    break
+            ev[k] = (t, d, i_, v_)
         bars.append(ev)
     return bars
 
@@ -1103,6 +1134,19 @@ def _motion_melody(st, degrees, rng, bpb, base, add):
             while p > base + 14:
                 p -= 12
             add(bi * bpb + t, d * 0.95, p, v)
+
+
+def _trim_same_pitch(notes):
+    """A note stops just before the same note is played again (no stacked duplicates)."""
+    by = {}
+    for n in notes:
+        by.setdefault(n.pitch, []).append(n)
+    for ns in by.values():
+        ns.sort(key=lambda x: x.start)
+        for a, b in zip(ns, ns[1:]):
+            if b.start < a.start + a.dur - 0.02:
+                a.dur = max(0.1, b.start - a.start - 0.03)
+    return notes
 
 
 def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
