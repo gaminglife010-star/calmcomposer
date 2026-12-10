@@ -429,28 +429,6 @@ class App:
             return box
         inl(r2, "Seed", seed_box)
 
-        r4 = ttk.Frame(ctl)
-        r4.pack(anchor="w", pady=(4, 0), fill="x")
-        inl(r4, "Arp style", combo(self.arp_style, engine.ARP_STYLES, 11, self.regen_same))
-        inl(r4, "Flow style", combo(self.flow_style, engine.FLOW_STYLES, 12, self.regen_same))
-        inl(r4, "Tune style", combo(self.mstyle, engine.MELODY_STYLES, 15, self.regen_same))
-        inl(r4, "Riff", combo(self.riff, engine.RIFFS, 22, self.regen_same))
-
-        r5 = ttk.Frame(ctl)
-        r5.pack(anchor="w", pady=(4, 0), fill="x")
-        ttk.Label(r5, text="My motif").pack(side="left", padx=(0, 4))
-        me = ttk.Entry(r5, textvariable=self.motif_text, width=26)
-        me.pack(side="left")
-        ttk.Label(r5, text="in bars").pack(side="left", padx=(8, 4))
-        be = ttk.Entry(r5, textvariable=self.motif_bars, width=12)
-        be.pack(side="left")
-        for w_ in (me, be):
-            w_.bind("<Return>", lambda e: self.motif_changed())
-            w_.bind("<FocusOut>", lambda e: self.motif_changed())
-        ttk.Button(r5, text="Tips", command=self.motif_tips).pack(side="left", padx=8)
-        tk.Label(r5, text="e.g.  E5 F#5 A5 E5   |   bars 3-4, 7-8   |   plays on the Tune track",
-                 bg=BG, fg=MUTED, anchor="w").pack(side="left", padx=4)
-
         r3 = ttk.Frame(ctl)
         r3.pack(anchor="w", pady=(6, 0), fill="x")
         ttk.Label(r3, text="Chord progression").pack(side="left", padx=(0, 6))
@@ -483,6 +461,31 @@ class App:
         cf.pack(fill="x")
         cf.pack_propagate(False)
         tk.Label(cf, text="Chords  (click a chord to change it)", bg=PANEL, fg=MUTED).pack(anchor="w", padx=10, pady=8)
+
+        pf = tk.Frame(left, bg=PANEL)
+        pf.pack(fill="x", padx=10, pady=(6, 0))
+        tk.Label(pf, text="Patterns", bg=PANEL, fg="#ffffff", font=("Segoe UI", 10, "bold")).grid(
+            row=0, column=0, columnspan=3, sticky="w", pady=(0, 4))
+        for r_, (lab, var, vals) in enumerate((("Arp style", self.arp_style, engine.ARP_STYLES),
+                                                ("Flow style", self.flow_style, engine.FLOW_STYLES),
+                                                ("Tune style", self.mstyle, engine.MELODY_STYLES),
+                                                ("Riff A-Z", self.riff, engine.RIFFS)), start=1):
+            tk.Label(pf, text=lab, bg=PANEL, fg=FG).grid(row=r_, column=0, sticky="w", pady=2)
+            cb = ttk.Combobox(pf, textvariable=var, values=vals, state="readonly", width=24)
+            cb.grid(row=r_, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=2)
+            cb.bind("<<ComboboxSelected>>", lambda e: self.regen_same())
+        tk.Label(pf, text="My motif", bg=PANEL, fg=FG).grid(row=5, column=0, sticky="w", pady=(8, 2))
+        me = ttk.Entry(pf, textvariable=self.motif_text, width=27)
+        me.grid(row=5, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=(8, 2))
+        tk.Label(pf, text="In bars", bg=PANEL, fg=FG).grid(row=6, column=0, sticky="w", pady=2)
+        be = ttk.Entry(pf, textvariable=self.motif_bars, width=14)
+        be.grid(row=6, column=1, sticky="w", padx=(8, 0), pady=2)
+        ttk.Button(pf, text="Tips", command=self.motif_tips).grid(row=6, column=2, sticky="w", padx=6)
+        for w_ in (me, be):
+            w_.bind("<Return>", lambda e: self.motif_changed())
+            w_.bind("<FocusOut>", lambda e: self.motif_changed())
+        tk.Label(pf, text="e.g.  E5 F#5 A5 E5   |   bars 3-4, 7-8\nplays on the Tune track (leave bars empty = 3-4, 7-8)",
+                 bg=PANEL, fg=MUTED, justify="left", anchor="w").grid(row=7, column=0, columnspan=3, sticky="w", pady=(4, 0))
 
         right = tk.Frame(mid, bg=BG)
         right.pack(side="left", fill="both", expand=True)
