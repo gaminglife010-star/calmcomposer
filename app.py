@@ -210,6 +210,11 @@ class App:
         self.human = tk.DoubleVar(value=0.4)
         self.style = tk.DoubleVar(value=0.8)
         self.mstyle = tk.StringVar(value="Motif")
+        self.arp_style = tk.StringVar(value="Random")
+        self.flow_style = tk.StringVar(value="Learned")
+        self.riff = tk.StringVar(value="Off")
+        self.motif_text = tk.StringVar(value="")
+        self.motif_bars = tk.StringVar(value="")
         self.seed = tk.StringVar(value="1")
         self.lock = tk.BooleanVar(value=False)
         self.loop = tk.BooleanVar(value=True)
@@ -407,7 +412,6 @@ class App:
         inl(r1, "Bars", combo(self.bars, [4, 8, 16, 32], 4, self.regen_same))
         inl(r1, "Beats/bar", combo(self.bpb, [3, 4, 5, 6], 4, self.regen_same))
         inl(r1, "Notes/beat", combo(self.npb, [1, 2, 3, 4], 4, self.regen_same))
-        inl(r1, "Tune style", combo(self.mstyle, engine.MELODY_STYLES, 15, self.regen_same))
         inl(r1, "Chords", combo(self.ext, ["Triads", "7th chords", "Rich 9ths"], 10, self.regen_same))
 
         r2 = ttk.Frame(ctl)
@@ -424,6 +428,28 @@ class App:
             ttk.Checkbutton(box, text="Lock", variable=self.lock).pack(side="left", padx=4)
             return box
         inl(r2, "Seed", seed_box)
+
+        r4 = ttk.Frame(ctl)
+        r4.pack(anchor="w", pady=(4, 0), fill="x")
+        inl(r4, "Arp style", combo(self.arp_style, engine.ARP_STYLES, 11, self.regen_same))
+        inl(r4, "Flow style", combo(self.flow_style, engine.FLOW_STYLES, 12, self.regen_same))
+        inl(r4, "Tune style", combo(self.mstyle, engine.MELODY_STYLES, 15, self.regen_same))
+        inl(r4, "Riff", combo(self.riff, engine.RIFFS, 22, self.regen_same))
+
+        r5 = ttk.Frame(ctl)
+        r5.pack(anchor="w", pady=(4, 0), fill="x")
+        ttk.Label(r5, text="My motif").pack(side="left", padx=(0, 4))
+        me = ttk.Entry(r5, textvariable=self.motif_text, width=26)
+        me.pack(side="left")
+        ttk.Label(r5, text="in bars").pack(side="left", padx=(8, 4))
+        be = ttk.Entry(r5, textvariable=self.motif_bars, width=12)
+        be.pack(side="left")
+        for w_ in (me, be):
+            w_.bind("<Return>", lambda e: self.motif_changed())
+            w_.bind("<FocusOut>", lambda e: self.motif_changed())
+        ttk.Button(r5, text="Tips", command=self.motif_tips).pack(side="left", padx=8)
+        tk.Label(r5, text="e.g.  E5 F#5 A5 E5   |   bars 3-4, 7-8   |   plays on the Tune track",
+                 bg=BG, fg=MUTED, anchor="w").pack(side="left", padx=4)
 
         r3 = ttk.Frame(ctl)
         r3.pack(anchor="w", pady=(6, 0), fill="x")
@@ -564,7 +590,7 @@ class App:
             bpb=geti(self.bpb, 4), npb=geti(self.npb, 2),
             complexity=float(self.cx.get()), population=float(self.pop.get()),
             swing=float(self.swing.get()), humanize=float(self.human.get()),
-            sevenths=self.ext.get() != "Triads", rich=self.ext.get().startswith("Rich"), style_strength=float(self.style.get()), melody_style=self.mstyle.get(), progs=(None if self.variety.get() in ("Medium", "High") else self.cur_progs), flow=self.flow_profile, vel_shift=self.vel_shift, clean=(self.notes_mode.get() == "Clean"),
+            sevenths=self.ext.get() != "Triads", rich=self.ext.get().startswith("Rich"), style_strength=float(self.style.get()), melody_style=self.mstyle.get(), arp_style=self.arp_style.get(), flow_style=self.flow_style.get(), riff=self.riff.get(), motif_text=self.motif_text.get(), motif_bars=self.motif_bars.get(), progs=(None if self.variety.get() in ("Medium", "High") else self.cur_progs), flow=self.flow_profile, vel_shift=self.vel_shift, clean=(self.notes_mode.get() == "Clean"),
             pedal=bool(self.pedal_on.get()), expr=bool(self.expr_on.get()))
 
     def sync_track(self, i):
@@ -1076,7 +1102,7 @@ class App:
             "ui": {"key": self.key.get(), "scale": self.scale.get(), "bpm": int(self.bpm.get()),
                    "bars": int(self.bars.get()), "bpb": int(self.bpb.get()), "npb": int(self.npb.get()),
                    "ext": self.ext.get(), "cx": float(self.cx.get()), "pop": float(self.pop.get()),
-                   "swing": float(self.swing.get()), "human": float(self.human.get()), "style": float(self.style.get()), "mstyle": self.mstyle.get(),
+                   "swing": float(self.swing.get()), "human": float(self.human.get()), "style": float(self.style.get()), "mstyle": self.mstyle.get(), "arp_style": self.arp_style.get(), "flow_style": self.flow_style.get(), "riff": self.riff.get(), "motif_text": self.motif_text.get(), "motif_bars": self.motif_bars.get(),
                    "seed": self.seed.get(), "lock": bool(self.lock.get()), "length": self.length.get(),
                    "structure": self.structure.get(), "layers": self.layers.get(),
                    "notes_mode": self.notes_mode.get(), "variety": self.variety.get(),
@@ -1128,7 +1154,7 @@ class App:
         self.stop()
         pairs = [(self.key, "key"), (self.scale, "scale"), (self.bpm, "bpm"), (self.bars, "bars"),
                  (self.bpb, "bpb"), (self.npb, "npb"), (self.ext, "ext"), (self.cx, "cx"), (self.pop, "pop"),
-                 (self.swing, "swing"), (self.human, "human"), (self.style, "style"), (self.mstyle, "mstyle"), (self.seed, "seed"), (self.lock, "lock"),
+                 (self.swing, "swing"), (self.human, "human"), (self.style, "style"), (self.mstyle, "mstyle"), (self.arp_style, "arp_style"), (self.flow_style, "flow_style"), (self.riff, "riff"), (self.motif_text, "motif_text"), (self.motif_bars, "motif_bars"), (self.seed, "seed"), (self.lock, "lock"),
                  (self.length, "length"), (self.structure, "structure"), (self.layers, "layers"),
                  (self.notes_mode, "notes_mode"), (self.variety, "variety"), (self.main_vol, "main_vol"),
                  (self.pedal_on, "pedal"), (self.expr_on, "expr"), (self.song_mode, "song_mode")]
@@ -1954,6 +1980,38 @@ class App:
         self.go()
         self.status.config(text="Learned from %s: %d bar patterns, %.1f notes/sec. Style slider = how closely it follows them. GO for new variations." % (
             os.path.basename(path), len(prof.get("tpl", [])), prof["rate"]))
+
+    def motif_changed(self):
+        if getattr(self, "_motif_last", None) == (self.motif_text.get(), self.motif_bars.get()):
+            return
+        self._motif_last = (self.motif_text.get(), self.motif_bars.get())
+        warn = engine.motif_warnings(self.settings(), self.motif_text.get()) if self.motif_text.get().strip() else []
+        if warn:
+            self.status.config(text="Motif: " + "  |  ".join(warn))
+        if self.current() is not None:
+            self.regen_same()
+            self.status.config(text=("Motif: " + "  |  ".join(warn)) if warn else
+                               ("Motif applied." if self.motif_text.get().strip() else "Motif cleared."))
+
+    def motif_tips(self):
+        messagebox.showinfo("My motif - tips", (
+            "HOW TO WRITE IT\n"
+            "Type note names with the octave, separated by spaces:   E5 F#5 A5 E5\n"
+            "Each note lasts 1 beat. Add :2 for 2 beats (A5:2). A dash is a rest (-). "
+            "The last note rings until the end of the bar.\n\n"
+            "WHERE IT PLAYS\n"
+            "'in bars' is the bar numbers of the section, for example 3-4, 7-8. "
+            "The motif starts in every bar you list. Leave it empty = bars 3-4 and 7-8 "
+            "(the second half of each 4 bars).\n\n"
+            "TIPS FOR RELAXING MUSIC\n"
+            "- Use only notes of your key. In A major: A B C# D E F# G#. "
+            "The app warns you if a note is outside the key.\n"
+            "- Keep it 3-5 notes, in one octave (C5-C6 is a nice singing range).\n"
+            "- Start or end on a note of the chord playing in that bar.\n"
+            "- Let the last note be long. Leave empty bars so it can breathe.\n"
+            "- Use it only a few times, like a bird far away. Repeating it every bar gets boring.\n"
+            "- If you change the Key, retype the notes: the motif uses exact notes.\n"
+            "- Track 4 (Tune) must not be muted. Make it softer with its Volume slider."))
 
     def quality_check(self):
         sec = self.current()

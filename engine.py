@@ -219,6 +219,11 @@ class Settings:
     clean: bool = False    # only real chord notes (no passing / colour tones)
     pedal: bool = True     # write sustain-pedal (CC64) events for piano tracks
     expr: bool = True      # write expression (CC11) swells for pad / strings in full tracks
+    arp_style: str = "Random"    # named arpeggio pattern for Arp tracks
+    flow_style: str = "Learned"  # named pattern for Flow tracks (Learned = from the reference MIDI)
+    riff: str = "Off"            # "Riff A - Lullaby" ... for Tune tracks
+    motif_text: str = ""         # your own notes, e.g. "E5 F#5 A5 E5"
+    motif_bars: str = ""         # bars where the motif plays, e.g. "3-4, 7-8"
     melody_style: str = "Motif"  # how the Tune track shapes its melody (see MELODY_STYLES)
     style_strength: float = 0.8  # Flow: how often a bar copies the learned rhythm/contour of the reference
     rich: bool = False     # richer chords (9ths / maj7 / add9)
@@ -427,6 +432,8 @@ def gen_track(st, cfg, degrees, rng, bpb, npb, final=False):
     notes = _breathe(notes, cfg, len(degrees), bpb, final, random.Random(rng.random()))
     if getattr(st, "clean", False) and cfg.mode != "Drums":
         notes = _clean_notes(notes, st, degrees, bpb)
+    if cfg.mode == "Tune" and st.motif_text.strip():
+        notes = _apply_motif(notes, st, len(degrees), bpb)
     r = ROLE_VEL.get(cfg.mode)
     if not r or not notes:
         return notes
@@ -681,6 +688,236 @@ def _melody_style(style, st, degrees, rng, bpb, base, add):
                 o = max(0, o - (1 if rng.random() < 0.8 else 0))
 
 
+# ---- named patterns: Arp styles, Flow styles, Riffs A-Z, your own Motif ---------------------
+
+ARP_STYLES = ["Random", "Up", "Down", "Up-Down", "Thumb Up", "Alberti", "Rolling", "Converge", "Diverge",
+              "Waltz", "Heartbeat"]
+
+
+def arp_pattern(style, L, bpb, npb):
+    """Index into the chord's tones for every slot of a bar (None = rest)."""
+    slots = bpb * npb
+    top = L - 2 if L > 3 else L - 1          # highest real chord note (L-1 is the octave of the root)
+    mid = max(1, L // 2 - 1)
+    out = []
+    for i in range(slots):
+        if style == "Up":
+            ix = i % L
+        elif style == "Down":
+            ix = L - 1 - (i % L)
+        elif style == "Up-Down":
+            seq = list(range(L)) + list(range(L - 2, 0, -1))
+            ix = seq[i % len(seq)]
+        elif style == "Thumb Up":
+            ix = 0 if i % 2 == 0 else 1 + ((i // 2) % (L - 1))
+        elif style == "Alberti":
+            ix = (0, top, mid, top)[i % 4]
+        elif style == "Rolling":
+            ix = (0, 1, 2, 1)[i % 4] % L
+        elif style == "Converge":
+            order = []
+            lo_, hi_ = 0, L - 1
+            while lo_ <= hi_:
+                order.append(lo_)
+                if hi_ != lo_:
+                    order.append(hi_)
+                lo_, hi_ = lo_ + 1, hi_ - 1
+            ix = order[i % len(order)]
+        elif style == "Diverge":
+            order = []
+            lo_ = hi_ = L // 2
+            order.append(lo_)
+            while lo_ > 0 or hi_ < L - 1:
+                lo_, hi_ = max(0, lo_ - 1), min(L - 1, hi_ + 1)
+                for x in (lo_, hi_):
+                    if x not in order:
+                        order.append(x)
+            ix = order[i % len(order)]
+        elif style == "Waltz":
+            ix = 0 if i % (3 * npb) == 0 else 1 + (i // npb) % 2
+        elif style == "Heartbeat":
+            ix = 0 if i == 0 else (L - 1 if i == slots // 2 else None)
+        else:
+            ix = i % L
+        out.append(ix)
+    return out
+
+
+FLOW_PATTERNS = {
+    "Run Up": [0, 1, 2, 3, 4, 5, 6, 7], "Run Down": [7, 6, 5, 4, 3, 2, 1, 0],
+    "Wave": [0, 1, 2, 3, 4, 3, 2, 1], "Rolling": [0, 2, 1, 3, 2, 3, 1, 2],
+    "Alberti": [0, 4, 2, 4, 0, 4, 2, 4], "Thumb Up": [0, 1, 0, 2, 0, 3, 0, 4],
+    "Passage": [0, 1, 2, 3, 4, 5, 4, 3], "Gentle Rise": [0, None, 1, None, 2, None, 3, None],
+    "Sparse Drops": [3, None, 2, 4, None, None, 2, None], "Cascade": [7, 6, 5, 4, 3, 2, 1, 0],
+}
+FLOW_STYLES = ["Learned"] + list(FLOW_PATTERNS)
+
+# (letter, name, archetype) - archetype = i % 8: lullaby, raindrop, sunrise, jazzy, waltz, cinematic, folk, ambient
+_RIFF_NAMES = ["Lullaby", "Raindrop", "Sunrise", "Velvet Jazz", "Waltz Moon", "Horizon", "Meadow", "Mist",
+               "Cradle", "Dewdrop", "Dawn", "Lantern", "Music Box", "Skyline", "Orchard", "Fog",
+               "Hush", "Puddle", "Morning", "Twilight", "Lazy Waltz", "Voyage", "Willow", "Haze", "Yawn", "Zen"]
+RIFFS = ["Off"] + ["Riff %s - %s" % (chr(65 + i), n) for i, n in enumerate(_RIFF_NAMES)]
+
+
+def riff_spec(name):
+    """A 2-bar riff for 'Riff X - Name' as [(beat, length, scale_step_offset)] in 4/4 beats. Always the same for the same letter."""
+    i = ord(name[5]) - 65
+    r = random.Random(i * 7919 + 31)
+    a = i % 8
+    o = r.choice([0, 1, 2, 3, 4])
+    if a == 0:     # lullaby: rocking dotted rhythm, small steps
+        ev = []
+        for b in (0, 4):
+            for t, d in ((0, 1.5), (1.5, 0.5), (2, 2.0)):
+                o = max(0, min(6, o + r.choice([-1, 1, 1, -2, 2])))
+                ev.append((b + t, d, o))
+    elif a == 1:   # raindrop: high, short, lots of space
+        ev = []
+        for b, ts in ((0, (0.5, 2.0, 3.0)), (4, (1.0, 2.5))):
+            for t in ts:
+                ev.append((b + t, 0.75, r.choice([4, 5, 6, 7])))
+    elif a == 2:   # sunrise: slow climb
+        ev = [(0, 2.0, o), (2, 2.0, o + 1), (4, 2.0, o + 2), (6, 2.0, o + 4)]
+    elif a == 3:   # jazzy: off-beat, colourful steps
+        ev = [(0.5, 1.0, 1), (1.5, 0.5, 4), (2.5, 1.5, 2), (4.5, 1.0, 6), (5.5, 0.5, 4), (6.5, 1.5, 3)]
+        ev = [(t, d, x + r.choice([0, 0, 1])) for t, d, x in ev]
+    elif a == 4:   # waltz: groups of three
+        ev = [(0, 1.0, 0), (1, 1.0, 1), (2, 2.0, 2), (4, 1.0, 2), (5, 1.0, 1), (6, 2.0, 0)]
+        ev = [(t, d, x + o % 3) for t, d, x in ev]
+    elif a == 5:   # cinematic: long held notes
+        ev = [(0, 4.0, 4 + r.choice([0, 1])), (4, 3.0, 5), (7, 1.0, 4)]
+    elif a == 6:   # folk: steady quarter notes
+        up = r.random() < 0.5
+        ev = [(t, 1.0, (o + k) if up else (o + 4 - k)) for k, t in enumerate((0, 1, 2, 3))]
+        ev += [(4 + t, 1.0 if k < 3 else 2.0, ((o + 4 - k) if up else (o + k))) for k, t in enumerate((0, 1, 2, 3))]
+        ev = [(t, d, x) for t, d, x in ev if t < 7.5]
+    else:          # ambient: single very long notes
+        ev = [(0, 4.0, 4 + r.choice([0, 2])), (4, 4.0, 2 + r.choice([0, 1]))]
+    return ev
+
+
+def _riff_melody(name, st, degrees, rng, bpb, base, add):
+    mel = SCALES[st.scale]
+    bars = len(degrees)
+    f = bpb / 4.0
+    spec = riff_spec(name)
+
+    def fold(p):
+        while p > base + 12:
+            p -= 12
+        while p < base - 2:
+            p += 12
+        return p
+
+    def play(bi, ev_bar, shift=0):
+        for t, d, o in spec:
+            if int(t // 4) != ev_bar:
+                continue
+            tt = (t - ev_bar * 4) * f
+            if tt >= bpb - 0.01:
+                continue
+            dm = nearest_degree(mel, degrees[bi].root)
+            add(bi * bpb + tt, min(d * f, bpb - tt) * 0.95, fold(scale_pitch(mel, dm + o + shift, base)),
+                58 + rng.randrange(0, 7))
+
+    for bi in range(bars):
+        pos, ph = bi % 4, bi // 4
+        dm = nearest_degree(mel, degrees[bi].root)
+        if bi == bars - 1:
+            add(bi * bpb, max(1.0, bpb * 0.9), fold(scale_pitch(mel, dm, base)), 56)
+        elif pos in (0, 1):
+            play(bi, pos)
+        elif pos == 2:
+            play(bi, 0, shift=1 if ph % 2 == 0 else -1)      # the riff again, a step away
+        else:
+            add(bi * bpb, bpb * 0.85, fold(scale_pitch(mel, dm + (2 if ph % 2 == 0 else 0), base)), 54)
+
+
+_NOTE_RE = re.compile(r"^([A-Ga-g])([#b]?)(-?\d)(?::(\d+(?:\.\d+)?))?$")
+_REST_RE = re.compile(r"^-(?::(\d+(?:\.\d+)?))?$")
+_PC = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+
+
+def parse_motif(text):
+    """'E5 F#5 A5:2 - E5' -> ([(start_beat, length_beats|None, midi_pitch|None)], bad_tokens).
+    Each note is 1 beat unless you add :beats (E5:2). '-' is a rest. The last note rings to the end of the bar."""
+    events, bad, t = [], [], 0.0
+    toks = [x for x in re.split(r"[\s,]+", text.strip()) if x]
+    for k, tok in enumerate(toks):
+        m = _NOTE_RE.match(tok)
+        rm = _REST_RE.match(tok)
+        if m:
+            pc = _PC[m.group(1).upper()] + (1 if m.group(2) == "#" else -1 if m.group(2) == "b" else 0)
+            p = 12 * (int(m.group(3)) + 1) + pc
+            d = float(m.group(4)) if m.group(4) else None
+            events.append((t, d, p))
+            t += d if d else 1.0
+        elif rm:
+            t += float(rm.group(1)) if rm.group(1) else 1.0
+        else:
+            bad.append(tok)
+    return events, bad
+
+
+def parse_bar_list(text, bars):
+    """'3-4, 7-8' -> sorted 0-based bar indexes; empty text = bars 3-4 of every 4-bar phrase."""
+    out = set()
+    for part in re.split(r"[\s,;]+", text.strip()):
+        if not part:
+            continue
+        try:
+            if "-" in part:
+                a, b = part.split("-", 1)
+                out.update(range(int(a) - 1, int(b)))
+            else:
+                out.add(int(part) - 1)
+        except ValueError:
+            pass
+    if not text.strip():
+        out = set(b for b in range(bars) if b % 4 in (2, 3))
+    return sorted(b for b in out if 0 <= b < bars)
+
+
+def motif_warnings(st, text):
+    """Plain-language problems with a typed motif (unknown words, notes outside the key)."""
+    ev, bad = parse_motif(text)
+    out = []
+    if bad:
+        out.append("Not understood: " + " ".join(bad))
+    scale = set((st.key + x) % 12 for x in SCALES[st.scale])
+    off = sorted(set(NOTE_NAMES[p % 12] for _, _, p in ev if p is not None and p % 12 not in scale))
+    if off:
+        out.append("Outside %s %s: %s (may sound off)" % (NOTE_NAMES[st.key], st.scale, " ".join(off)))
+    return out
+
+
+def _apply_motif(notes, st, bars, bpb):
+    ev, _bad = parse_motif(st.motif_text)
+    ev = [e for e in ev if e[2] is not None and 0 <= e[2] <= 127]
+    if not ev:
+        return notes
+    starts = parse_bar_list(st.motif_bars, bars)
+    if not starts:
+        return notes
+    length = max(t + (d or 1.0) for t, d, _ in ev)
+    span = max(1, int(math.ceil(length / float(bpb))))
+    cut = set()
+    for b in starts:
+        cut.update(range(b, min(bars, b + span)))
+    notes = [n for n in notes if int(n.start // bpb) not in cut]
+    total = bars * bpb
+    for b in starts:
+        for k, (t, d, p) in enumerate(ev):
+            s0 = b * bpb + t
+            if s0 >= total:
+                continue
+            if d is None:
+                d = max(1.0, (b * bpb + bpb) - s0) if k == len(ev) - 1 else 1.0
+            notes.append(Note(s0, max(0.2, min(d, total - s0)) * 0.97, p, 62 if k == 0 else 56))
+    notes.sort(key=lambda n: n.start)
+    return notes
+
+
 def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
     bars = len(degrees)
     total = bars * bpb
@@ -785,7 +1022,9 @@ def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
 
     elif mode == "Tune":
         # A song-like tune: a 2-bar motif, answered and varied in 4-bar phrases, with a breath at the end.
-        if st.melody_style != "Motif":
+        if st.riff != "Off":
+            _riff_melody(st.riff, st, degrees, rng, bpb, base, add)
+        elif st.melody_style != "Motif":
             _melody_style(st.melody_style, st, degrees, rng, bpb, base, add)
         else:
             mel = SCALES[st.scale]
@@ -847,6 +1086,12 @@ def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
             tones = ch + [ch[0] + 12]
             L = len(tones)
             seq = list(range(L)) + list(range(L - 2, 0, -1))
+            if st.arp_style != "Random":
+                for i, ix in enumerate(arp_pattern(st.arp_style, L, bpb, npb)):
+                    if ix is not None:
+                        add(tm(bi, i), step * (1.6 + cx) if st.arp_style != "Heartbeat" else bpb / 2.0 * 0.95,
+                            tones[ix], 62 if i % npb == 0 else 52)
+                continue
             for i in range(slots):
                 if kind == "up":
                     idx = i % L
@@ -909,7 +1154,7 @@ def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
                 o += 1
             ladder = [p for p in ladder if p <= max(fp["hi"], 84) + 2][:10]
             tpls = fp.get("tpl")
-            if tpls and rng.random() < st.style_strength:
+            if tpls and st.flow_style == "Learned" and rng.random() < st.style_strength:
                 prev_n = state.get("n", 4)
                 cands = [rng.randrange(len(tpls)) for _ in range(4)]
                 cands = [c for c in cands if c != state.get("i")] or cands
@@ -935,6 +1180,9 @@ def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
                 pat = main if rng.random() < 0.75 else alt
             keep_n = max(4, int(round(len(pat) * mult * rng.uniform(0.85, 1.0))))
             start = rng.choice((0.0, 0.0, pulse))
+            if st.flow_style != "Learned":
+                pat = FLOW_PATTERNS[st.flow_style]
+                keep_n, start = len(pat), 0.0
             hold = fp["mid_dur"] / beat_s
             for k, idx in enumerate(pat[:keep_n]):
                 if idx is None or idx >= len(ladder):
