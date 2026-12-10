@@ -468,14 +468,14 @@ class App:
         pf.pack(fill="x", padx=8, pady=(6, 0))
         tk.Label(pf, text="Patterns", bg=PANEL, fg="#ffffff", font=("Segoe UI", 10, "bold")).grid(
             row=0, column=0, columnspan=3, sticky="w", pady=(0, 4))
-        for r_, (lab, var, vals) in enumerate((("Arp style", self.arp_style, engine.ARP_STYLES),
-                                                ("Flow style", self.flow_style, engine.FLOW_STYLES),
-                                                ("Tune style", self.mstyle, engine.MELODY_STYLES),
-                                                ("Riff A-Z", self.riff, engine.RIFFS)), start=1):
+        for r_, (lab, var, vals, key_) in enumerate((("Arp style", self.arp_style, engine.ARP_STYLES, "arp"),
+                                                      ("Flow style", self.flow_style, engine.FLOW_STYLES, "flow"),
+                                                      ("Tune style", self.mstyle, engine.MELODY_STYLES, "tune"),
+                                                      ("Riff A-Z", self.riff, engine.RIFFS, "riff")), start=1):
             tk.Label(pf, text=lab, bg=PANEL, fg=FG).grid(row=r_, column=0, sticky="w", pady=2)
             cb = ttk.Combobox(pf, textvariable=var, values=vals, state="readonly", width=24)
             cb.grid(row=r_, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=2)
-            cb.bind("<<ComboboxSelected>>", lambda e: self.regen_same())
+            cb.bind("<<ComboboxSelected>>", lambda e, k=key_: self.pattern_picked(k))
         tk.Label(pf, text="Motion", bg=PANEL, fg=FG).grid(row=5, column=0, sticky="w", pady=(6, 2))
         mf_ = tk.Frame(pf, bg=PANEL)
         mf_.grid(row=5, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=(6, 2))
@@ -484,7 +484,7 @@ class App:
         c2 = ttk.Combobox(mf_, textvariable=self.motion_no, values=engine.MOTION_NUMBERS, state="readonly", width=4)
         c2.pack(side="left", padx=(6, 0))
         for c_ in (c1, c2):
-            c_.bind("<<ComboboxSelected>>", lambda e: self.regen_same())
+            c_.bind("<<ComboboxSelected>>", lambda e: self.pattern_picked("motion"))
         tk.Label(pf, text="My motif", bg=PANEL, fg=FG).grid(row=6, column=0, sticky="w", pady=(8, 2))
         me = ttk.Entry(pf, textvariable=self.motif_text, width=25)
         me.grid(row=6, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=(8, 2))
@@ -2013,6 +2013,24 @@ class App:
         self.go()
         self.status.config(text="Learned from %s: %d bar patterns, %.1f notes/sec. Style slider = how closely it follows them. GO for new variations." % (
             os.path.basename(path), len(prof.get("tpl", [])), prof["rate"]))
+
+    def pattern_picked(self, which):
+        """The last button you touch wins: Motion and Riff would otherwise override the other style buttons."""
+        msg = ""
+        if which == "motion":
+            if self.motion_feel.get() != "Off" and self.riff.get() != "Off":
+                self.riff.set("Off")
+                msg = "Riff set to Off (Motion is on). "
+        else:
+            if self.motion_feel.get() != "Off":
+                self.motion_feel.set("Off")
+                msg = "Motion set to Off so this style can play. "
+            if which == "tune" and self.riff.get() != "Off":
+                self.riff.set("Off")
+                msg += "Riff set to Off. "
+        self.regen_same()
+        if msg:
+            self.status.config(text=msg.strip())
 
     def pick_motif(self):
         name = self.motif_pick.get()
