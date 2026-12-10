@@ -463,7 +463,7 @@ class App:
         tk.Label(cf, text="Chords  (click a chord to change it)", bg=PANEL, fg=MUTED).pack(anchor="w", padx=10, pady=8)
 
         pf = tk.Frame(left, bg=PANEL)
-        pf.pack(fill="x", padx=10, pady=(6, 0))
+        pf.pack(fill="x", padx=8, pady=(6, 0))
         tk.Label(pf, text="Patterns", bg=PANEL, fg="#ffffff", font=("Segoe UI", 10, "bold")).grid(
             row=0, column=0, columnspan=3, sticky="w", pady=(0, 4))
         for r_, (lab, var, vals) in enumerate((("Arp style", self.arp_style, engine.ARP_STYLES),
@@ -475,17 +475,25 @@ class App:
             cb.grid(row=r_, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=2)
             cb.bind("<<ComboboxSelected>>", lambda e: self.regen_same())
         tk.Label(pf, text="My motif", bg=PANEL, fg=FG).grid(row=5, column=0, sticky="w", pady=(8, 2))
-        me = ttk.Entry(pf, textvariable=self.motif_text, width=27)
+        me = ttk.Entry(pf, textvariable=self.motif_text, width=25)
         me.grid(row=5, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=(8, 2))
         tk.Label(pf, text="In bars", bg=PANEL, fg=FG).grid(row=6, column=0, sticky="w", pady=2)
-        be = ttk.Entry(pf, textvariable=self.motif_bars, width=14)
+        be = ttk.Entry(pf, textvariable=self.motif_bars, width=11)
         be.grid(row=6, column=1, sticky="w", padx=(8, 0), pady=2)
-        ttk.Button(pf, text="Tips", command=self.motif_tips).grid(row=6, column=2, sticky="w", padx=6)
+        bf_ = tk.Frame(pf, bg=PANEL)
+        bf_.grid(row=6, column=2, sticky="w", padx=6)
+        ttk.Button(bf_, text="Apply", command=lambda: self.motif_changed(True)).pack(side="left")
+        ttk.Button(bf_, text="Tips", command=self.motif_tips).pack(side="left", padx=(4, 0))
+        tk.Label(pf, text="Motif list", bg=PANEL, fg=FG).grid(row=7, column=0, sticky="w", pady=2)
+        self.motif_pick = tk.StringVar(value="")
+        mp = ttk.Combobox(pf, textvariable=self.motif_pick, values=engine.MOTIF_NAMES, state="readonly", width=24)
+        mp.grid(row=7, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=2)
+        mp.bind("<<ComboboxSelected>>", lambda e: self.pick_motif())
         for w_ in (me, be):
             w_.bind("<Return>", lambda e: self.motif_changed())
             w_.bind("<FocusOut>", lambda e: self.motif_changed())
-        tk.Label(pf, text="e.g.  E5 F#5 A5 E5   |   bars 3-4, 7-8\nplays on the Tune track (leave bars empty = 3-4, 7-8)",
-                 bg=PANEL, fg=MUTED, justify="left", anchor="w").grid(row=7, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        tk.Label(pf, text="e.g.  E5 F#5 A5 E5  or  E5 - F#5 - A5 - E5.  Bars: 3-4, 7-8 (empty = 3-4, 7-8). Plays on a Tune or Melody track. Press Apply.",
+                 bg=PANEL, fg=MUTED, justify="left", anchor="w", wraplength=385).grid(row=8, column=0, columnspan=3, sticky="w", pady=(4, 0))
 
         right = tk.Frame(mid, bg=BG)
         right.pack(side="left", fill="both", expand=True)
@@ -1677,13 +1685,23 @@ class App:
             anyc.add_cascade(label=engine.CHORD_NAMES[absolute], menu=sub)
         menu.add_cascade(label="Any chord  (all notes and types)", menu=anyc)
         menu.add_command(label="Type a chord...", command=lambda: self.type_chord(bar))
+        cur = self.current().chords[bar] if self.current() and bar < len(self.current().chords) else None
+        if cur is not None:
+            bm = tk.Menu(menu, tearoff=0)
+            bm.add_command(label="Root (no slash)", command=lambda: self.set_chord(bar, engine.Chord(cur.root, cur.q)))
+            for absolute in range(12):
+                rel = (absolute - st.key) % 12
+                if rel != cur.root:
+                    bm.add_command(label="/" + engine.CHORD_NAMES[absolute],
+                                   command=lambda rel=rel: self.set_chord(bar, engine.Chord(cur.root, cur.q, rel)))
+            menu.add_cascade(label="Bass note (slash chord)", menu=bm)
         try:
             menu.tk_popup(e.x_root, e.y_root)
         finally:
             menu.grab_release()
 
     def type_chord(self, bar):
-        text = simpledialog.askstring("Chord", "Type a chord, for example  Am   F#m7   Bbmaj7   G7:",
+        text = simpledialog.askstring("Chord", "Type a chord, for example  Am   F#m7   Bbmaj7   E/G#  (slash = bass note):",
                                       parent=self.root)
         if not text:
             return
@@ -1921,7 +1939,8 @@ class App:
         n = len(r["chords"])
         bars = next((b for b in (4, 8, 16, 32) if b >= n), 32)
         self.bars.set(bars)
-        chords = [engine.Chord((root - key) % 12, q) for root, q in r["chords"]]
+        chords = [engine.Chord((root - key) % 12, q, -1 if b is None else (b - key) % 12)
+                  for (root, q), b in zip(r["chords"], r["basses"])]
         self._use_chords(chords, bars, "Library: %d chords from %s" % (n, os.path.basename(path)))
 
     @undoable
@@ -1984,8 +2003,15 @@ class App:
         self.status.config(text="Learned from %s: %d bar patterns, %.1f notes/sec. Style slider = how closely it follows them. GO for new variations." % (
             os.path.basename(path), len(prof.get("tpl", [])), prof["rate"]))
 
-    def motif_changed(self):
-        if getattr(self, "_motif_last", None) == (self.motif_text.get(), self.motif_bars.get()):
+    def pick_motif(self):
+        name = self.motif_pick.get()
+        if not name:
+            return
+        self.motif_text.set(engine.motif_preset_text(self.settings(), name))
+        self.motif_changed(True)
+
+    def motif_changed(self, force=False):
+        if not force and getattr(self, "_motif_last", None) == (self.motif_text.get(), self.motif_bars.get()):
             return
         self._motif_last = (self.motif_text.get(), self.motif_bars.get())
         warn = engine.motif_warnings(self.settings(), self.motif_text.get()) if self.motif_text.get().strip() else []
@@ -1993,14 +2019,23 @@ class App:
             self.status.config(text="Motif: " + "  |  ".join(warn))
         if self.current() is not None:
             self.regen_same()
-            self.status.config(text=("Motif: " + "  |  ".join(warn)) if warn else
-                               ("Motif applied." if self.motif_text.get().strip() else "Motif cleared."))
+            has = any(t.mode in ("Tune", "Melody") and not t.mute for t in self.tracks)
+            if warn:
+                msg = "Motif: " + "  |  ".join(warn)
+            elif not self.motif_text.get().strip():
+                msg = "Motif cleared."
+            elif not has:
+                msg = "Motif needs a Tune or Melody track that is not muted. Change one track's type to Tune."
+            else:
+                msg = "Motif applied."
+            self.status.config(text=msg)
 
     def motif_tips(self):
         messagebox.showinfo("My motif - tips", (
             "HOW TO WRITE IT\n"
             "Type note names with the octave, separated by spaces:   E5 F#5 A5 E5\n"
-            "Each note lasts 1 beat. Add :2 for 2 beats (A5:2). A dash is a rest (-). "
+            "Dashes work too:  E5 - F#5 - A5 - E5.\n"
+            "Each note lasts 1 beat. Add :2 for 2 beats (A5:2). Use r for a rest (E5 r G5). "
             "The last note rings until the end of the bar.\n\n"
             "WHERE IT PLAYS\n"
             "'in bars' is the bar numbers of the section, for example 3-4, 7-8. "
@@ -2014,7 +2049,8 @@ class App:
             "- Let the last note be long. Leave empty bars so it can breathe.\n"
             "- Use it only a few times, like a bird far away. Repeating it every bar gets boring.\n"
             "- If you change the Key, retype the notes: the motif uses exact notes.\n"
-            "- Track 4 (Tune) must not be muted. Make it softer with its Volume slider."))
+            "- It plays on a Tune or Melody track (not muted). Make it softer with that track's Volume slider.\n"
+            "- Press Apply (or Enter) after typing. The Motif list fills the box with ready-made motifs in your key."))
 
     def quality_check(self):
         sec = self.current()
@@ -2150,7 +2186,8 @@ class App:
         n = len(r["chords"])
         bars = next((b for b in (4, 8, 16, 32) if b >= n), 32)
         self.bars.set(bars)
-        chords = [engine.Chord((root - r["key"]) % 12, q) for root, q in r["chords"]]
+        chords = [engine.Chord((root - r["key"]) % 12, q, -1 if b is None else (b - r["key"]) % 12)
+                  for (root, q), b in zip(r["chords"], r["basses"])]
         self._use_chords(chords, bars, "Imported %d chords from %s  (key %s %s, file tempo %d BPM)" % (
             n, path.replace("\\", "/").split("/")[-1], self.key.get(), r["scale"], round(r["tempo"])))
 

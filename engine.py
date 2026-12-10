@@ -279,6 +279,11 @@ _FLATS = {"Db": 1, "Eb": 3, "Gb": 6, "Ab": 8, "Bb": 10, "Cb": 11, "Fb": 4, "E#":
 class Chord:
     root: int = 0   # semitones above the key (0-11), so chords follow the Key setting
     q: str = ""     # quality, a key of QUALITIES
+    bass: int = -1  # slash-chord bass note, semitones above the key; -1 = the root (E/G# has bass 8 in key of E... see chord_label)
+
+
+def bass_of(c):
+    return c.root if c.bass < 0 else c.bass
 
 
 _SHARP_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
@@ -294,12 +299,36 @@ def uses_sharps(st):
 
 def chord_label(st, chord):
     names = _SHARP_NAMES if uses_sharps(st) else CHORD_NAMES
-    return names[(st.key + chord.root) % 12] + chord.q
+    name = names[(st.key + chord.root) % 12] + chord.q
+    if chord.bass >= 0 and chord.bass != chord.root:
+        name += "/" + names[(st.key + chord.bass) % 12]
+    return name
+
+
+def _note_pc(name):
+    name = name.strip()
+    if not name or name[0].upper() not in "ABCDEFG":
+        return None
+    n = name[0].upper()
+    rest = name[1:]
+    if rest[:1] in ("#", "\u266f"):
+        n += "#"
+        rest = rest[1:]
+    elif rest[:1] in ("b", "\u266d"):
+        n += "b"
+        rest = rest[1:]
+    if rest:
+        return None
+    if n in _FLATS:
+        return _FLATS[n]
+    return NOTE_NAMES.index(n) if n in NOTE_NAMES else None
 
 
 def parse_chord(st, text):
-    """'Am', 'F#m7', 'Bbmaj7', 'C/E' (slash ignored) -> Chord relative to the key, or None."""
-    t = text.strip().split("/")[0]
+    """'Am', 'F#m7', 'Bbmaj7', 'C/E' (slash = bass note) -> Chord relative to the key, or None."""
+    parts = text.strip().split("/")
+    t = parts[0]
+    bass_pc = _note_pc(parts[1]) if len(parts) > 1 else None
     if not t or t[0].upper() not in "ABCDEFG":
         return None
     name = t[0].upper()
@@ -319,7 +348,11 @@ def parse_chord(st, text):
     q = QUALITY_ALIASES.get(rest)
     if q is None:
         return None
-    return Chord((pc - st.key) % 12, q)
+    root = (pc - st.key) % 12
+    bass = -1
+    if bass_pc is not None and (bass_pc - st.key) % 12 != root:
+        bass = (bass_pc - st.key) % 12
+    return Chord(root, q, bass)
 
 
 def parse_progression(st, text):
@@ -432,7 +465,7 @@ def gen_track(st, cfg, degrees, rng, bpb, npb, final=False):
     notes = _breathe(notes, cfg, len(degrees), bpb, final, random.Random(rng.random()))
     if getattr(st, "clean", False) and cfg.mode != "Drums":
         notes = _clean_notes(notes, st, degrees, bpb)
-    if cfg.mode == "Tune" and st.motif_text.strip():
+    if cfg.mode in ("Tune", "Melody") and st.motif_text.strip():
         notes = _apply_motif(notes, st, len(degrees), bpb)
     r = ROLE_VEL.get(cfg.mode)
     if not r or not notes:
@@ -834,15 +867,18 @@ def _riff_melody(name, st, degrees, rng, bpb, base, add):
 
 
 _NOTE_RE = re.compile(r"^([A-Ga-g])([#b]?)(-?\d)(?::(\d+(?:\.\d+)?))?$")
-_REST_RE = re.compile(r"^-(?::(\d+(?:\.\d+)?))?$")
+_REST_RE = re.compile(r"^(?:[rR]|\.)(?::(\d+(?:\.\d+)?))?$")
 _PC = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
 
 
 def parse_motif(text):
-    """'E5 F#5 A5:2 - E5' -> ([(start_beat, length_beats|None, midi_pitch|None)], bad_tokens).
-    Each note is 1 beat unless you add :beats (E5:2). '-' is a rest. The last note rings to the end of the bar."""
+    """'E5 F#5 A5:2 r E5' (or 'E5 - F#5 - A5 - E5') -> ([(start_beat, length_beats|None, midi_pitch|None)], bad_tokens).
+    Each note is 1 beat unless you add :beats (E5:2). 'r' is a rest; dashes and arrows only separate notes. The last note rings to the end of the bar."""
     events, bad, t = [], [], 0.0
-    toks = [x for x in re.split(r"[\s,]+", text.strip()) if x]
+    for ch_ in "\u2013\u2014\u2192>|,;":
+        text = text.replace(ch_, " ")
+    text = re.sub(r"(?<=[0-9A-Za-z#])-(?=[A-Ga-g][#b]?\d)", " ", text)
+    toks = [x for x in text.split() if x and x != "-"]
     for k, tok in enumerate(toks):
         m = _NOTE_RE.match(tok)
         rm = _REST_RE.match(tok)
@@ -889,6 +925,36 @@ def motif_warnings(st, text):
     if off:
         out.append("Outside %s %s: %s (may sound off)" % (NOTE_NAMES[st.key], st.scale, " ".join(off)))
     return out
+
+
+MOTIF_PRESETS = [
+    ("Bird Song", "5 6 8 5"), ("Lullaby Sigh", "3 2 1:2"), ("Rising Hope", "1 2 3 5:2"),
+    ("Falling Rain", "5 4 3 2 1:2"), ("Little Bell", "8 5 8 r 5 3:2"), ("Gentle Wave", "3 5 4 3 2:2"),
+    ("Sunrise Steps", "1 3 5 8:2"), ("Moon Walk", "5 3 4 2 3:2"), ("Question", "1 2 3 2"),
+    ("Answer", "3 2 1:3"), ("Heartbeat", "1:2 5:2"), ("Wind Chime", "8 6 5 3 5 6:2"),
+    ("Dewdrop", "5 r 3 r 1:2"), ("Calm Fifth", "1 5 1:2"), ("Cradle", "5 5 6 5 3:2"),
+    ("Lantern", "3 5 6 5 3 r 2:2"),
+]
+MOTIF_NAMES = [n for n, _ in MOTIF_PRESETS]
+
+
+def motif_preset_text(st, name):
+    """Scale-degree motif -> note names in the current key (so it always fits)."""
+    scale = SCALES[st.scale]
+    tonic = 60 + st.key % 12
+    out = []
+    for n, txt in MOTIF_PRESETS:
+        if n != name:
+            continue
+        for tok in txt.split():
+            d = tok.split(":")
+            if d[0] == "r":
+                out.append(tok)
+                continue
+            p = scale_pitch(scale, int(d[0]) - 1, tonic)
+            nm = NOTE_NAMES[p % 12] + str(p // 12 - 1)
+            out.append(nm + (":" + d[1] if len(d) > 1 else ""))
+    return " ".join(out)
 
 
 def _apply_motif(notes, st, bars, bpb):
@@ -1112,7 +1178,7 @@ def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
             for hi_, h in enumerate(hits):
                 end = hits[hi_ + 1] if hi_ + 1 < len(hits) else slots
                 dur = (end - h) * step * 0.97
-                for j, nn in enumerate(ch + [base + deg.root - 12]):
+                for j, nn in enumerate(ch + [base + bass_of(deg) - 12]):
                     add(tm(bi, h) + j * 0.05, dur, nn, 56)
 
     elif mode == "Flow":
@@ -1137,7 +1203,7 @@ def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
             t0 = bi * bpb
             end = t0 + bpb
             rp = (st.key + deg.root) % 12
-            low = 30 + (rp - 30) % 12
+            low = 30 + ((st.key + bass_of(deg)) % 12 - 30) % 12
             # held chord (soft): bass root, root, then upper tones
             padp = [low, low + 12]
             for i_ in ivs[1:]:
@@ -1200,7 +1266,7 @@ def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
         # slow ballad hands: low root in the left hand, a rolled chord on top, pedal-style long notes
         for bi, deg in enumerate(degrees):
             rh = led_voicing(deg, False)
-            root = base + deg.root - 12
+            root = base + bass_of(deg) - 12
             while root < base - 26:
                 root += 12
             add(bi * bpb, bpb * 0.98, root, 54, True)
@@ -1237,8 +1303,12 @@ def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
 
     elif mode == "Bass":
         for bi, deg in enumerate(degrees):
-            root = base + deg.root
+            root = base + bass_of(deg)
             fifth = base + (deg.root + (6 if deg.q in ("dim", "m7b5", "dim7") else 7)) % 12
+            if deg.bass >= 0 and deg.bass != deg.root:       # slash chord: the 'other' note is the chord root
+                fifth = base + deg.root
+                if fifth <= root:
+                    fifth += 12
             if pop < 0.3:
                 r = rng.random()
                 half = bpb / 2.0
@@ -1293,10 +1363,10 @@ def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
         elif mode == "Melody":
             notes.append(Note(fs, bpb * 0.98, base + 12 + ch.root, 74))
         elif mode == "Bass":
-            notes.append(Note(fs, bpb * 0.98, base + ch.root, 78))
+            notes.append(Note(fs, bpb * 0.98, base + bass_of(ch), 78))
         else:
             if mode in ("Ballad", "Flow"):
-                notes.append(Note(fs, bpb * 0.98, base + ch.root - 12, 66))
+                notes.append(Note(fs, bpb * 0.98, base + bass_of(ch) - 12, 66))
             vel = {"Pad": 56, "Strings": 62}.get(mode, 68)
             for j, nn in enumerate(led_voicing(ch, False)):
                 notes.append(Note(fs + (0.03 * j if mode in ("Arp", "Chord", "Rhythm") else 0.0),
@@ -1748,7 +1818,7 @@ def cc_events(sections, st, cfg):
         for sec in sections:
             for bar, ch in enumerate(sec.chords):
                 t = offset + bar * sec.bpb
-                key = (ch.root, ch.q)
+                key = (ch.root, ch.q, ch.bass)
                 if prev is None:
                     ev.append((0.0, 64, 127))
                     down_at = t
@@ -1985,6 +2055,8 @@ def _detect_window(notes, t0, t1):
         if b > a:
             h[p % 12] += (b - a) * (0.5 + v / 127.0)
             lo_p = min(lo_p, p)
+    low_len = sum(min(s + d, t1) - max(s, t0) for s, d, p, v in notes
+                  if p == lo_p and min(s + d, t1) > max(s, t0))
     if sum(h) == 0:
         return None
     for s, d, p, v in notes:
@@ -2005,7 +2077,11 @@ def _detect_window(notes, t0, t1):
                 score += 0.05
             if best is None or score > best[0]:
                 best = (score, root, q)
-    return best[1], best[2]
+    bass = None
+    pcs = set((best[1] + i) % 12 for i in QUALITIES[best[2]])
+    if lo_p < 999 and lo_p % 12 != best[1] and lo_p % 12 in pcs and low_len >= 0.3 * (t1 - t0):
+        bass = lo_p % 12
+    return best[1], best[2], bass
 
 
 def import_midi_chords(data, max_bars=32):
@@ -2024,9 +2100,11 @@ def import_midi_chords(data, max_bars=32):
         if r is not None:
             last = r
         out.append(r)
-    first = next((c for c in out if c), (key, "" if mode == "Major" else "m"))
+    first = next((c for c in out if c), (key, "" if mode == "Major" else "m", None))
     out = [c or first for c in out]
-    return dict(chords=out, key=key, scale=mode, bpb=bpb, tempo=m["tempo"], bars=bars)
+    basses = [c[2] for c in out]
+    out = [(c[0], c[1]) for c in out]
+    return dict(chords=out, basses=basses, key=key, scale=mode, bpb=bpb, tempo=m["tempo"], bars=bars)
 
 
 # ---- "Flow" piano: a style profile learned from a reference MIDI file ------------------------
