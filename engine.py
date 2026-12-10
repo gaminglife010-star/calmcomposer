@@ -39,7 +39,7 @@ PROGRESSIONS = {
     "Dorian": _DORIAN, "Lydian": _LYDIAN,
 }
 
-MODES = ["Melody", "Tune", "Arp", "Chord", "Ballad", "Flow", "Rhythm", "Pad", "Strings", "Bass", "Drums"]
+MODES = ["Melody", "Tune", "Arp", "Chord", "Ballad", "Flow", "Motion", "Rhythm", "Pad", "Strings", "Bass", "Drums"]
 
 # General MIDI sounds that suit relaxing music (name -> 0-based program).
 INSTRUMENTS = {
@@ -219,14 +219,15 @@ class Settings:
     clean: bool = False    # only real chord notes (no passing / colour tones)
     pedal: bool = True     # write sustain-pedal (CC64) events for piano tracks
     expr: bool = True      # write expression (CC11) swells for pad / strings in full tracks
-    motion_feel: str = "Off"     # piano motion family, see MOTION_FEELS
+    bass_style: str = "Off (generator)"   # named bass pattern for Bass tracks (BASS_STYLES)
+    motion_feel: str = "Adagio"  # feel played by tracks whose type is Motion
     motion_no: int = 1           # 1-10 inside that family
-    arp_style: str = "Random"    # named arpeggio pattern for Arp tracks
-    flow_style: str = "Learned"  # named pattern for Flow tracks (Learned = from the reference MIDI)
+    arp_style: str = "Off (generator)"    # named arpeggio pattern for Arp tracks
+    flow_style: str = "Off (generator)"  # named pattern for Flow tracks (Learned = from the reference MIDI)
     riff: str = "Off"            # "Riff A - Lullaby" ... for Tune tracks
     motif_text: str = ""         # your own notes, e.g. "E5 F#5 A5 E5"
     motif_bars: str = ""         # bars where the motif plays, e.g. "3-4, 7-8"
-    melody_style: str = "Motif"  # how the Tune track shapes its melody (see MELODY_STYLES)
+    melody_style: str = "Off (generator)"  # how the Tune track shapes its melody (see MELODY_STYLES)
     style_strength: float = 0.8  # Flow: how often a bar copies the learned rhythm/contour of the reference
     rich: bool = False     # richer chords (9ths / maj7 / add9)
     motif_seed: int = 0    # when set, the Tune motif comes from this seed (same tune across sections)
@@ -467,7 +468,7 @@ def gen_track(st, cfg, degrees, rng, bpb, npb, final=False):
     notes = _breathe(notes, cfg, len(degrees), bpb, final, random.Random(rng.random()))
     if getattr(st, "clean", False) and cfg.mode != "Drums":
         notes = _clean_notes(notes, st, degrees, bpb)
-    if st.motion_feel != "Off" and cfg.mode in ("Arp", "Tune", "Flow"):
+    if cfg.mode == "Motion":
         notes = _trim_same_pitch(notes)
     if cfg.mode in ("Tune", "Melody") and st.motif_text.strip():
         notes = _apply_motif(notes, st, len(degrees), bpb)
@@ -525,7 +526,7 @@ def _track_rng(seed, i, cfg, var=0):
     return random.Random(seed * 131 + i * 17 + cfg.regen * 7919 + v * 104729)
 
 
-MELODY_STYLES = ["Motif", "Call & Response", "Slow stepwise", "Sparse", "Arc", "Sequence", "Lullaby",
+MELODY_STYLES = ["Off (generator)", "Call & Response", "Slow stepwise", "Sparse", "Arc", "Sequence", "Lullaby",
                  "Echo", "Pulse", "Wave", "Falling"]
 
 
@@ -727,7 +728,7 @@ def _melody_style(style, st, degrees, rng, bpb, base, add):
 
 # ---- named patterns: Arp styles, Flow styles, Riffs A-Z, your own Motif ---------------------
 
-ARP_STYLES = ["Random", "Up", "Down", "Up-Down", "Thumb Up", "Alberti", "Rolling", "Converge", "Diverge",
+ARP_STYLES = ["Off (generator)", "Up", "Down", "Up-Down", "Thumb Up", "Alberti", "Rolling", "Converge", "Diverge",
               "Waltz", "Heartbeat"]
 
 
@@ -787,7 +788,8 @@ FLOW_PATTERNS = {
     "Passage": [0, 1, 2, 3, 4, 5, 4, 3], "Gentle Rise": [0, None, 1, None, 2, None, 3, None],
     "Sparse Drops": [3, None, 2, 4, None, None, 2, None], "Cascade": [7, 6, 5, 4, 3, 2, 1, 0],
 }
-FLOW_STYLES = ["Learned"] + list(FLOW_PATTERNS)
+FLOW_STYLES = ["Off (generator)"] + list(FLOW_PATTERNS)
+_OFFS = ("Off (generator)", "Off", "Random", "Learned", "Motif", "")
 
 # (letter, name, archetype) - archetype = i % 8: lullaby, raindrop, sunrise, jazzy, waltz, cinematic, folk, ambient
 _RIFF_NAMES = ["Lullaby", "Raindrop", "Sunrise", "Velvet Jazz", "Waltz Moon", "Horizon", "Meadow", "Mist",
@@ -1149,6 +1151,55 @@ def _trim_same_pitch(notes):
     return notes
 
 
+BASS_STYLES = ["Off (generator)", "Heartbeat", "Root hold", "Root + Fifth", "Pulse", "Gentle walk", "Lofi bounce",
+               "Lullaby", "Ambient drone", "Approach note"]
+
+
+def bass_bar(st, bi, degrees, base, bpb):
+    """Relaxing bass patterns. Returns [(beat, length, pitch, velocity)] for bar bi."""
+    deg = degrees[bi]
+    nxt = degrees[(bi + 1) % len(degrees)]
+    root = base + bass_of(deg)
+    fifth = base + (deg.root + (6 if deg.q in ("dim", "m7b5", "dim7") else 7)) % 12
+    if deg.bass >= 0 and deg.bass != deg.root:
+        fifth = base + deg.root
+    while fifth <= root:
+        fifth += 12
+    f = bpb / 4.0
+    st_ = st.bass_style
+    if st_ == "Heartbeat":          # root on beat 1, the same note an octave up on beat 3
+        return [(0.0, 2 * f * 0.97, root, 66), (2 * f, 2 * f * 0.95, root + 12, 50)]
+    if st_ == "Root hold":
+        return [(0.0, bpb * 0.97, root, 64)]
+    if st_ == "Root + Fifth":
+        return [(0.0, 2 * f * 0.97, root, 66), (2 * f, 2 * f * 0.95, fifth, 54)]
+    if st_ == "Pulse":
+        return [(0.0, 2 * f * 0.97, root, 64), (2 * f, 2 * f * 0.95, root, 50)]
+    if st_ == "Gentle walk":
+        pitches = (root, fifth, root + 12, fifth)
+        vels = (62, 50, 52, 48)
+        return [(k * f, f * 0.95, pitches[k], vels[k]) for k in range(min(4, bpb))]
+    if st_ == "Lofi bounce":
+        return [(0.0, 1.5 * f, root, 66), (2.5 * f, 0.5 * f, root + 12, 48), (3.0 * f, f * 0.95, fifth, 50)]
+    if st_ == "Lullaby":
+        return [(0.0, 2.5 * f * 0.97, root, 64), (2.5 * f, 1.5 * f * 0.95, root + 12, 46)]
+    if st_ == "Ambient drone":      # one long note, only re-played when the bass note changes
+        if bi > 0 and bass_of(degrees[bi - 1]) == bass_of(deg):
+            return []
+        n = 1
+        while bi + n < len(degrees) and bass_of(degrees[bi + n]) == bass_of(deg):
+            n += 1
+        return [(0.0, n * bpb * 0.98, root, 56)]
+    if st_ == "Approach note":      # hold the root, then a soft step into the next bass note
+        out = [(0.0, (bpb - f) * 0.97, root, 64)]
+        if bass_of(nxt) != bass_of(deg):
+            out.append((bpb - f, f * 0.9, base + bass_of(nxt) - 1, 44))
+        else:
+            out = [(0.0, bpb * 0.97, root, 64)]
+        return out
+    return [(0.0, bpb * 0.97, root, 64)]
+
+
 def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
     bars = len(degrees)
     total = bars * bpb
@@ -1255,9 +1306,7 @@ def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
         # A song-like tune: a 2-bar motif, answered and varied in 4-bar phrases, with a breath at the end.
         if st.riff != "Off":
             _riff_melody(st.riff, st, degrees, rng, bpb, base, add)
-        elif st.motion_feel != "Off":
-            _motion_melody(st, degrees, rng, bpb, base, add)
-        elif st.melody_style != "Motif":
+        elif st.melody_style not in _OFFS:
             _melody_style(st.melody_style, st, degrees, rng, bpb, base, add)
         else:
             mel = SCALES[st.scale]
@@ -1319,11 +1368,7 @@ def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
             tones = ch + [ch[0] + 12]
             L = len(tones)
             seq = list(range(L)) + list(range(L - 2, 0, -1))
-            if st.motion_feel != "Off":
-                for t_, d_, ix_, v_ in motion_bar(st, bi, bpb):
-                    add(bi * bpb + t_, d_, min(104, tones[ix_ % L] + 12 * (ix_ // L)), v_)
-                continue
-            if st.arp_style != "Random":
+            if st.arp_style not in _OFFS:
                 for i, ix in enumerate(arp_pattern(st.arp_style, L, bpb, npb)):
                     if ix is not None:
                         add(tm(bi, i), step * (1.6 + cx) if st.arp_style != "Heartbeat" else bpb / 2.0 * 0.95,
@@ -1351,6 +1396,15 @@ def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
                 dur = (end - h) * step * 0.97
                 for j, nn in enumerate(ch + [base + bass_of(deg) - 12]):
                     add(tm(bi, h) + j * 0.05, dur, nn, 56)
+
+    elif mode == "Motion":
+        if st.motion_feel != "Off":
+            for bi, deg in enumerate(degrees):
+                ch = voicing(st, deg, base)
+                tones = ch + [ch[0] + 12]
+                L = len(tones)
+                for t_, d_, ix_, v_ in motion_bar(st, bi, bpb):
+                    add(bi * bpb + t_, d_, min(104, tones[ix_ % L] + 12 * (ix_ // L)), v_)
 
     elif mode == "Flow":
         # soft held chord underneath + an evenly spaced arpeggio on top (like a pedalled piano ostinato)
@@ -1390,12 +1444,8 @@ def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
                     ladder.append(r0 + i_ + 12 * o if i_ < 12 else r0 + i_ + 12 * o)
                 o += 1
             ladder = [p for p in ladder if p <= max(fp["hi"], 84) + 2][:10]
-            if st.motion_feel != "Off":
-                for t_, d_, ix_, v_ in motion_bar(st, bi, bpb):
-                    add(t0 + t_, d_, ladder[min(ix_, len(ladder) - 1)], v_)
-                continue
             tpls = fp.get("tpl")
-            if tpls and st.flow_style == "Learned" and rng.random() < st.style_strength:
+            if tpls and st.flow_style in _OFFS and rng.random() < st.style_strength:
                 prev_n = state.get("n", 4)
                 cands = [rng.randrange(len(tpls)) for _ in range(4)]
                 cands = [c for c in cands if c != state.get("i")] or cands
@@ -1421,7 +1471,7 @@ def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
                 pat = main if rng.random() < 0.75 else alt
             keep_n = max(4, int(round(len(pat) * mult * rng.uniform(0.85, 1.0))))
             start = rng.choice((0.0, 0.0, pulse))
-            if st.flow_style != "Learned":
+            if st.flow_style not in _OFFS:
                 pat = FLOW_PATTERNS[st.flow_style]
                 keep_n, start = len(pat), 0.0
             hold = fp["mid_dur"] / beat_s
@@ -1478,6 +1528,10 @@ def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
 
     elif mode == "Bass":
         for bi, deg in enumerate(degrees):
+            if st.bass_style not in _OFFS:
+                for t_, d_, p_, v_ in bass_bar(st, bi, degrees, base, bpb):
+                    add(bi * bpb + t_, d_, p_, v_, True)
+                continue
             root = base + bass_of(deg)
             fifth = base + (deg.root + (6 if deg.q in ("dim", "m7b5", "dim7") else 7)) % 12
             if deg.bass >= 0 and deg.bass != deg.root:       # slash chord: the 'other' note is the chord root
@@ -1615,7 +1669,7 @@ def _ramp(sec, f0, f1):
             n.vel = max(1, min(127, int(n.vel * f)))
 
 
-ARC_MODES = ("Flow", "Melody", "Arp", "Rhythm", "Ballad", "Chord")
+ARC_MODES = ("Flow", "Melody", "Arp", "Rhythm", "Ballad", "Chord", "Motion")
 
 
 def _smooth(x):
@@ -1975,7 +2029,7 @@ def _chunk(events, end_tick):
     return b"MTrk" + struct.pack(">I", len(data)) + bytes(data)
 
 
-PEDAL_MODES = ("Flow", "Tune", "Melody", "Ballad", "Arp", "Chord", "Rhythm")
+PEDAL_MODES = ("Flow", "Tune", "Melody", "Ballad", "Arp", "Chord", "Rhythm", "Motion")
 EXPR_LEVELS = {"Intro": (70, 100), "A": (100, 100), "Dev": (100, 108), "B": (104, 108), "C": (104, 108),
                "Peak": (108, 127), "Release": (112, 96), "Break": (96, 88), "Reprise": (96, 102),
                "Outro": (100, 55)}

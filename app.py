@@ -209,11 +209,12 @@ class App:
         self.swing = tk.DoubleVar(value=0.0)
         self.human = tk.DoubleVar(value=0.4)
         self.style = tk.DoubleVar(value=0.8)
-        self.mstyle = tk.StringVar(value="Motif")
-        self.arp_style = tk.StringVar(value="Random")
-        self.flow_style = tk.StringVar(value="Learned")
+        self.mstyle = tk.StringVar(value="Off (generator)")
+        self.arp_style = tk.StringVar(value="Off (generator)")
+        self.flow_style = tk.StringVar(value="Off (generator)")
+        self.bass_style = tk.StringVar(value="Off (generator)")
         self.riff = tk.StringVar(value="Off")
-        self.motion_feel = tk.StringVar(value="Off")
+        self.motion_feel = tk.StringVar(value="Adagio")
         self.motion_no = tk.StringVar(value="1")
         self.motif_text = tk.StringVar(value="")
         self.motif_bars = tk.StringVar(value="")
@@ -471,40 +472,41 @@ class App:
         for r_, (lab, var, vals, key_) in enumerate((("Arp style", self.arp_style, engine.ARP_STYLES, "arp"),
                                                       ("Flow style", self.flow_style, engine.FLOW_STYLES, "flow"),
                                                       ("Tune style", self.mstyle, engine.MELODY_STYLES, "tune"),
-                                                      ("Riff A-Z", self.riff, engine.RIFFS, "riff")), start=1):
+                                                      ("Riff A-Z", self.riff, engine.RIFFS, "riff"),
+                                                      ("Bass style", self.bass_style, engine.BASS_STYLES, "bass")), start=1):
             tk.Label(pf, text=lab, bg=PANEL, fg=FG).grid(row=r_, column=0, sticky="w", pady=2)
             cb = ttk.Combobox(pf, textvariable=var, values=vals, state="readonly", width=24)
             cb.grid(row=r_, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=2)
             cb.bind("<<ComboboxSelected>>", lambda e, k=key_: self.pattern_picked(k))
-        tk.Label(pf, text="Motion", bg=PANEL, fg=FG).grid(row=5, column=0, sticky="w", pady=(6, 2))
+        tk.Label(pf, text="Motion trk", bg=PANEL, fg=FG).grid(row=6, column=0, sticky="w", pady=(6, 2))
         mf_ = tk.Frame(pf, bg=PANEL)
-        mf_.grid(row=5, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=(6, 2))
+        mf_.grid(row=6, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=(6, 2))
         c1 = ttk.Combobox(mf_, textvariable=self.motion_feel, values=engine.MOTION_FEELS, state="readonly", width=14)
         c1.pack(side="left")
         c2 = ttk.Combobox(mf_, textvariable=self.motion_no, values=engine.MOTION_NUMBERS, state="readonly", width=4)
         c2.pack(side="left", padx=(6, 0))
         for c_ in (c1, c2):
             c_.bind("<<ComboboxSelected>>", lambda e: self.pattern_picked("motion"))
-        tk.Label(pf, text="My motif", bg=PANEL, fg=FG).grid(row=6, column=0, sticky="w", pady=(8, 2))
+        tk.Label(pf, text="My motif", bg=PANEL, fg=FG).grid(row=7, column=0, sticky="w", pady=(8, 2))
         me = ttk.Entry(pf, textvariable=self.motif_text, width=25)
-        me.grid(row=6, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=(8, 2))
-        tk.Label(pf, text="In bars", bg=PANEL, fg=FG).grid(row=7, column=0, sticky="w", pady=2)
+        me.grid(row=7, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=(8, 2))
+        tk.Label(pf, text="In bars", bg=PANEL, fg=FG).grid(row=8, column=0, sticky="w", pady=2)
         be = ttk.Entry(pf, textvariable=self.motif_bars, width=11)
-        be.grid(row=7, column=1, sticky="w", padx=(8, 0), pady=2)
+        be.grid(row=8, column=1, sticky="w", padx=(8, 0), pady=2)
         bf_ = tk.Frame(pf, bg=PANEL)
-        bf_.grid(row=7, column=2, sticky="w", padx=6)
+        bf_.grid(row=8, column=2, sticky="w", padx=6)
         ttk.Button(bf_, text="Apply", command=lambda: self.motif_changed(True)).pack(side="left")
         ttk.Button(bf_, text="Tips", command=self.motif_tips).pack(side="left", padx=(4, 0))
-        tk.Label(pf, text="Motif list", bg=PANEL, fg=FG).grid(row=8, column=0, sticky="w", pady=2)
+        tk.Label(pf, text="Motif list", bg=PANEL, fg=FG).grid(row=9, column=0, sticky="w", pady=2)
         self.motif_pick = tk.StringVar(value="")
-        mp = ttk.Combobox(pf, textvariable=self.motif_pick, values=engine.MOTIF_NAMES, state="readonly", width=24)
-        mp.grid(row=8, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=2)
+        mp = ttk.Combobox(pf, textvariable=self.motif_pick, values=["Off"] + engine.MOTIF_NAMES, state="readonly", width=24)
+        mp.grid(row=9, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=2)
         mp.bind("<<ComboboxSelected>>", lambda e: self.pick_motif())
         for w_ in (me, be):
             w_.bind("<Return>", lambda e: self.motif_changed())
             w_.bind("<FocusOut>", lambda e: self.motif_changed())
         tk.Label(pf, text="e.g.  E5 F#5 A5 E5  or  E5 - F#5 - A5 - E5.  Bars: 3-4, 7-8 (empty = 3-4, 7-8). Plays on a Tune or Melody track. Press Apply.",
-                 bg=PANEL, fg=MUTED, justify="left", anchor="w", wraplength=385).grid(row=9, column=0, columnspan=3, sticky="w", pady=(4, 0))
+                 bg=PANEL, fg=MUTED, justify="left", anchor="w", wraplength=385).grid(row=10, column=0, columnspan=3, sticky="w", pady=(4, 0))
 
         right = tk.Frame(mid, bg=BG)
         right.pack(side="left", fill="both", expand=True)
@@ -612,7 +614,7 @@ class App:
             bpb=geti(self.bpb, 4), npb=geti(self.npb, 2),
             complexity=float(self.cx.get()), population=float(self.pop.get()),
             swing=float(self.swing.get()), humanize=float(self.human.get()),
-            sevenths=self.ext.get() != "Triads", rich=self.ext.get().startswith("Rich"), style_strength=float(self.style.get()), melody_style=self.mstyle.get(), arp_style=self.arp_style.get(), flow_style=self.flow_style.get(), riff=self.riff.get(), motion_feel=self.motion_feel.get(), motion_no=int(self.motion_no.get() or 1), motif_text=self.motif_text.get(), motif_bars=self.motif_bars.get(), progs=(None if self.variety.get() in ("Medium", "High") else self.cur_progs), flow=self.flow_profile, vel_shift=self.vel_shift, clean=(self.notes_mode.get() == "Clean"),
+            sevenths=self.ext.get() != "Triads", rich=self.ext.get().startswith("Rich"), style_strength=float(self.style.get()), melody_style=self.mstyle.get(), arp_style=self.arp_style.get(), flow_style=self.flow_style.get(), riff=self.riff.get(), motion_feel=self.motion_feel.get(), bass_style=self.bass_style.get(), motion_no=int(self.motion_no.get() or 1), motif_text=self.motif_text.get(), motif_bars=self.motif_bars.get(), progs=(None if self.variety.get() in ("Medium", "High") else self.cur_progs), flow=self.flow_profile, vel_shift=self.vel_shift, clean=(self.notes_mode.get() == "Clean"),
             pedal=bool(self.pedal_on.get()), expr=bool(self.expr_on.get()))
 
     def sync_track(self, i):
@@ -816,6 +818,12 @@ class App:
         self.restart_if_playing()
 
     def on_mode(self, i):
+        if self.tv[i]["mode"].get() == "Motion":
+            if self.motion_feel.get() == "Off":
+                self.motion_feel.set("Adagio")
+            self.tv[i]["oct"].set(3)
+            self.tv[i]["mute"].set(False)
+            self.status.config(text="Motion track: pick the feel and number in Patterns > Motion trk.")
         self.sync_track(i)
         self.regen_one(i)
 
@@ -1124,7 +1132,7 @@ class App:
             "ui": {"key": self.key.get(), "scale": self.scale.get(), "bpm": int(self.bpm.get()),
                    "bars": int(self.bars.get()), "bpb": int(self.bpb.get()), "npb": int(self.npb.get()),
                    "ext": self.ext.get(), "cx": float(self.cx.get()), "pop": float(self.pop.get()),
-                   "swing": float(self.swing.get()), "human": float(self.human.get()), "style": float(self.style.get()), "mstyle": self.mstyle.get(), "arp_style": self.arp_style.get(), "flow_style": self.flow_style.get(), "riff": self.riff.get(), "motion_feel": self.motion_feel.get(), "motion_no": self.motion_no.get(), "motif_text": self.motif_text.get(), "motif_bars": self.motif_bars.get(),
+                   "swing": float(self.swing.get()), "human": float(self.human.get()), "style": float(self.style.get()), "mstyle": self.mstyle.get(), "arp_style": self.arp_style.get(), "flow_style": self.flow_style.get(), "riff": self.riff.get(), "motion_feel": self.motion_feel.get(), "bass_style": self.bass_style.get(), "motion_no": self.motion_no.get(), "motif_text": self.motif_text.get(), "motif_bars": self.motif_bars.get(),
                    "seed": self.seed.get(), "lock": bool(self.lock.get()), "length": self.length.get(),
                    "structure": self.structure.get(), "layers": self.layers.get(),
                    "notes_mode": self.notes_mode.get(), "variety": self.variety.get(),
@@ -1176,7 +1184,7 @@ class App:
         self.stop()
         pairs = [(self.key, "key"), (self.scale, "scale"), (self.bpm, "bpm"), (self.bars, "bars"),
                  (self.bpb, "bpb"), (self.npb, "npb"), (self.ext, "ext"), (self.cx, "cx"), (self.pop, "pop"),
-                 (self.swing, "swing"), (self.human, "human"), (self.style, "style"), (self.mstyle, "mstyle"), (self.arp_style, "arp_style"), (self.flow_style, "flow_style"), (self.riff, "riff"), (self.motion_feel, "motion_feel"), (self.motion_no, "motion_no"), (self.motif_text, "motif_text"), (self.motif_bars, "motif_bars"), (self.seed, "seed"), (self.lock, "lock"),
+                 (self.swing, "swing"), (self.human, "human"), (self.style, "style"), (self.mstyle, "mstyle"), (self.arp_style, "arp_style"), (self.flow_style, "flow_style"), (self.riff, "riff"), (self.motion_feel, "motion_feel"), (self.bass_style, "bass_style"), (self.motion_no, "motion_no"), (self.motif_text, "motif_text"), (self.motif_bars, "motif_bars"), (self.seed, "seed"), (self.lock, "lock"),
                  (self.length, "length"), (self.structure, "structure"), (self.layers, "layers"),
                  (self.notes_mode, "notes_mode"), (self.variety, "variety"), (self.main_vol, "main_vol"),
                  (self.pedal_on, "pedal"), (self.expr_on, "expr"), (self.song_mode, "song_mode")]
@@ -1186,6 +1194,9 @@ class App:
                     var.set(ui[k])
                 except (tk.TclError, ValueError):
                     pass
+        for var_ in (self.arp_style, self.flow_style, self.mstyle, self.bass_style):   # older projects
+            if var_.get() in ("Random", "Learned", "Motif", ""):
+                var_.set("Off (generator)")
         self.active = pr.get("name", self.active)
         self.preset.set(self.active)
         self.cur_progs = pr.get("progs")
@@ -2015,19 +2026,16 @@ class App:
             os.path.basename(path), len(prof.get("tpl", [])), prof["rate"]))
 
     def pattern_picked(self, which):
-        """The last button you touch wins: Motion and Riff would otherwise override the other style buttons."""
+        """Style buttons: each one plays on its own track type. Riff and Tune style share the Tune track."""
         msg = ""
-        if which == "motion":
-            if self.motion_feel.get() != "Off" and self.riff.get() != "Off":
-                self.riff.set("Off")
-                msg = "Riff set to Off (Motion is on). "
-        else:
-            if self.motion_feel.get() != "Off":
-                self.motion_feel.set("Off")
-                msg = "Motion set to Off so this style can play. "
-            if which == "tune" and self.riff.get() != "Off":
-                self.riff.set("Off")
-                msg += "Riff set to Off. "
+        if which == "tune" and self.riff.get() != "Off":
+            self.riff.set("Off")
+            msg = "Riff set to Off so this Tune style can play. "
+        need = {"arp": "Arp", "flow": "Flow", "tune": "Tune", "riff": "Tune", "bass": "Bass", "motion": "Motion"}[which]
+        if which == "motion" and self.motion_feel.get() == "Off":
+            msg += "Motion is Off, so Motion tracks are silent. "
+        if not any(t.mode == need and not t.mute for t in self.tracks):
+            msg += "No %s track is playing: set one track's type to %s and unmute it." % (need, need)
         self.regen_same()
         if msg:
             self.status.config(text=msg.strip())
@@ -2035,6 +2043,11 @@ class App:
     def pick_motif(self):
         name = self.motif_pick.get()
         if not name:
+            return
+        if name == "Off":
+            self.motif_text.set("")
+            self.motif_bars.set("")
+            self.motif_changed(True)
             return
         self.motif_text.set(engine.motif_preset_text(self.settings(), name))
         self.motif_changed(True)
