@@ -219,6 +219,8 @@ class Settings:
     clean: bool = False    # only real chord notes (no passing / colour tones)
     pedal: bool = True     # write sustain-pedal (CC64) events for piano tracks
     expr: bool = True      # write expression (CC11) swells for pad / strings in full tracks
+    motion_feel: str = "Off"     # piano motion family, see MOTION_FEELS
+    motion_no: int = 1           # 1-10 inside that family
     arp_style: str = "Random"    # named arpeggio pattern for Arp tracks
     flow_style: str = "Learned"  # named pattern for Flow tracks (Learned = from the reference MIDI)
     riff: str = "Off"            # "Riff A - Lullaby" ... for Tune tracks
@@ -984,6 +986,125 @@ def _apply_motif(notes, st, bars, bpb):
     return notes
 
 
+# ---- Motions: named piano patterns by feel (our own patterns, same every time) ----------------
+
+MOTION_FEELS = ["Off", "Adagio", "Espressivo", "Moderato", "Vivace", "Dynamic", "Jazz Soft", "Jazz Swing",
+                "Emotive", "Avant Garde"]
+MOTION_NUMBERS = [str(i) for i in range(1, 11)]
+_CT = [0, 2, 4, 7, 9, 11, 14, 16, 18]      # chord-tone index -> scale steps (for the Tune track)
+
+
+def _motion_two_bars(feel, no):
+    """Two 4/4 bars of events (beat, length, chord-tone index 0-8, velocity)."""
+    r = random.Random(MOTION_FEELS.index(feel) * 1009 + no * 7919)
+
+    def walk(n, lo, hi, start, up=0.55):
+        out, x = [], start
+        for _ in range(n):
+            out.append(x)
+            x = x + (r.choice((1, 1, 2)) if r.random() < up else -r.choice((1, 1, 2)))
+            x = max(lo, min(hi, x))
+        return out
+
+    def vv(a, b):
+        return r.randrange(a, b + 1)
+
+    bars = []
+    for b in (0, 1):
+        ev = []
+        if feel == "Adagio":
+            ts = sorted(set([0.0] + r.sample([1.0, 1.5, 2.0, 2.5, 3.0], r.choice((2, 3)))))
+            ix = walk(len(ts), 0, 5, r.choice((0, 1, 2)))
+            for k, t in enumerate(ts):
+                nxt = ts[k + 1] if k + 1 < len(ts) else 4.0
+                ev.append((t, min(4.0, nxt - t + 1.0), ix[k], vv(52, 56) if k == 0 else vv(42, 50)))
+        elif feel == "Espressivo":
+            if b == 0:
+                ts = [0, 1, 2, 2.5, 3, 3.5]
+                for k, t in enumerate(ts):
+                    ev.append((t, 1.2, min(8, k), 40 + k * 4))
+            else:
+                ts = [0, 1.5, 2, 3]
+                for k, t in enumerate(ts):
+                    ev.append((t, 1.5 if k < 3 else 2.5, max(0, 5 - k * 2), 58 - k * 5))
+        elif feel == "Moderato":
+            base = walk(8, 0, 6, r.choice((0, 1)), 0.6)
+            for k in range(8):
+                if b == 1 and k in (3, 6) and r.random() < 0.5:
+                    continue
+                ev.append((k * 0.5, 0.95, base[k], 56 if k % 2 == 0 else 44))
+        elif feel == "Vivace":
+            ix = walk(8, 2, 8, r.choice((2, 3, 4)), 0.55)
+            for k in range(8):
+                if k > 0 and r.random() < 0.25:
+                    continue
+                ev.append((k * 0.5, 0.45, ix[k], vv(36, 48)))
+        elif feel == "Dynamic":
+            if b == 0:
+                ev.append((0.0, 2.0, 0, 62))
+                ix = walk(6, 2, 6, 2, 0.7)
+                for k in range(6):
+                    ev.append((1.0 + k * 0.5, 0.8, ix[k], 44 + k * 3))
+            else:
+                ev += [(0.0, 2.0, 0, 52), (2.0, 1.0, 3, 46), (3.0, 1.0, 2, 44)]
+        elif feel == "Jazz Soft":
+            ts = sorted(set([r.choice((0.0, 0.5))] + r.sample([1.5, 2.0, 2.5, 3.5], r.choice((2, 3)))))
+            ix = [r.choice((0, 2, 3, 4, 5, 6)) for _ in ts]
+            for k, t in enumerate(ts):
+                nxt = ts[k + 1] if k + 1 < len(ts) else 4.0
+                ev.append((t, min(1.8, max(0.5, nxt - t)), ix[k], vv(40, 54)))
+        elif feel == "Jazz Swing":
+            pos = [k + o for k in range(4) for o in (0.0, 0.66)]
+            keep = [p for i, p in enumerate(pos) if i == 0 or r.random() < 0.7]
+            ix = walk(len(keep), 0, 6, r.choice((0, 2)), 0.5)
+            for k, t in enumerate(keep):
+                ev.append((t, 0.5, ix[k], 54 if t % 1 == 0 else 46))
+        elif feel == "Emotive":
+            pk = r.choice((4, 5, 6))
+            if b == 0:
+                ev = [(0.0, 1.5, 0, 48), (1.5, 0.5, 1, 46), (2.0, 1.0, 2, 52), (3.0, 1.0, pk, 58)]
+            else:
+                ev = [(0.0, 2.0, pk, 60), (2.0, 1.0, pk - 2, 52), (3.0, 1.0, r.choice((1, 2)), 46)]
+        else:  # Avant Garde
+            n = r.choice((4, 5, 6))
+            ts = sorted(r.sample([x * 0.25 for x in range(0, 15)], n))
+            for k, t in enumerate(ts):
+                nxt = ts[k + 1] if k + 1 < len(ts) else 4.0
+                ev.append((t, min(2.0, max(0.5, nxt - t)), r.choice((0, 2, 4, 6)), vv(38, 54)))
+        bars.append(ev)
+    return bars
+
+
+def motion_bar(st, bi, bpb):
+    """Events of the chosen motion for bar number bi, scaled to the bar length."""
+    no = int(st.motion_no) if str(st.motion_no).isdigit() else 1
+    bars = _motion_two_bars(st.motion_feel, max(1, min(10, no)))
+    f = bpb / 4.0
+    out = []
+    for t, d, ix, v in bars[bi % 2]:
+        t *= f
+        if t < bpb - 0.01:
+            out.append((t, min(d * f, bpb - t + 0.5), ix, v))
+    return out
+
+
+def _motion_melody(st, degrees, rng, bpb, base, add):
+    mel = SCALES[st.scale]
+    for bi, deg in enumerate(degrees):
+        dm = nearest_degree(mel, deg.root)
+        if bi == len(degrees) - 1:
+            p = scale_pitch(mel, dm, base)
+            while p > base + 12:
+                p -= 12
+            add(bi * bpb, max(1.0, bpb * 0.9), p, 56)
+            continue
+        for t, d, ix, v in motion_bar(st, bi, bpb):
+            p = scale_pitch(mel, dm + _CT[min(ix, len(_CT) - 1)], base)
+            while p > base + 14:
+                p -= 12
+            add(bi * bpb + t, d * 0.95, p, v)
+
+
 def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
     bars = len(degrees)
     total = bars * bpb
@@ -1090,6 +1211,8 @@ def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
         # A song-like tune: a 2-bar motif, answered and varied in 4-bar phrases, with a breath at the end.
         if st.riff != "Off":
             _riff_melody(st.riff, st, degrees, rng, bpb, base, add)
+        elif st.motion_feel != "Off":
+            _motion_melody(st, degrees, rng, bpb, base, add)
         elif st.melody_style != "Motif":
             _melody_style(st.melody_style, st, degrees, rng, bpb, base, add)
         else:
@@ -1152,6 +1275,10 @@ def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
             tones = ch + [ch[0] + 12]
             L = len(tones)
             seq = list(range(L)) + list(range(L - 2, 0, -1))
+            if st.motion_feel != "Off":
+                for t_, d_, ix_, v_ in motion_bar(st, bi, bpb):
+                    add(bi * bpb + t_, d_, min(104, tones[ix_ % L] + 12 * (ix_ // L)), v_)
+                continue
             if st.arp_style != "Random":
                 for i, ix in enumerate(arp_pattern(st.arp_style, L, bpb, npb)):
                     if ix is not None:
@@ -1219,6 +1346,10 @@ def _gen_track_raw(st, cfg, degrees, rng, bpb, npb, final=False):
                     ladder.append(r0 + i_ + 12 * o if i_ < 12 else r0 + i_ + 12 * o)
                 o += 1
             ladder = [p for p in ladder if p <= max(fp["hi"], 84) + 2][:10]
+            if st.motion_feel != "Off":
+                for t_, d_, ix_, v_ in motion_bar(st, bi, bpb):
+                    add(t0 + t_, d_, ladder[min(ix_, len(ladder) - 1)], v_)
+                continue
             tpls = fp.get("tpl")
             if tpls and st.flow_style == "Learned" and rng.random() < st.style_strength:
                 prev_n = state.get("n", 4)
