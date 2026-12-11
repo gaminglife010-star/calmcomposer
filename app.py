@@ -174,6 +174,11 @@ class App:
         self.mood = tk.StringVar(value="")
         self.layers = tk.StringVar(value="Preset")
         self.structure = tk.StringVar(value="Story")
+        self.plan_text = tk.StringVar(value="")
+        self.auto_on = tk.BooleanVar(value=False)
+        self.auto_flavour = tk.StringVar(value="Family")
+        self.auto_mixed = tk.BooleanVar(value=False)
+        self.auto_full = tk.BooleanVar(value=False)
         self.notes_mode = tk.StringVar(value="Normal")
         self.variety = tk.StringVar(value="Medium")
         self.pedal_on = tk.BooleanVar(value=True)
@@ -370,6 +375,23 @@ class App:
         ttk.Button(top2, text="Timeline", command=self.toggle_tl).pack(side="left", padx=4)
         self.full_info = tk.Label(top2, text="", bg=PANEL, fg=MUTED, anchor="w")
         self.full_info.pack(side="left", padx=10)
+        top3 = ttk.Frame(root, padding=(10, 0, 10, 6))
+        top3.pack(side="top", fill="x")
+        ttk.Label(top3, text="Custom plan").pack(side="left", padx=(0, 4))
+        pe = ttk.Entry(top3, textvariable=self.plan_text, width=38)
+        pe.pack(side="left")
+        pe.bind("<Return>", lambda e: self.build_full())
+        ttk.Button(top3, text="?", width=2, command=self.plan_tips).pack(side="left", padx=(4, 10))
+        ttk.Checkbutton(top3, text="Auto chords", variable=self.auto_on,
+                        command=self.auto_changed).pack(side="left", padx=(0, 6))
+        self.auto_combo = ttk.Combobox(top3, textvariable=self.auto_flavour, values=engine.AUTO_FLAVOURS,
+                                       state="readonly", width=14)
+        self.auto_combo.pack(side="left")
+        self.auto_combo.bind("<<ComboboxSelected>>", lambda e: self.auto_changed())
+        ttk.Checkbutton(top3, text="Mixed flavours", variable=self.auto_mixed,
+                        command=self.auto_changed).pack(side="left", padx=(10, 0))
+        ttk.Checkbutton(top3, text="Apply to Build full track", variable=self.auto_full,
+                        command=self.auto_changed).pack(side="left", padx=(10, 0))
 
         # bottom panel (packed before the middle so it is never cut off)
         sbar = tk.Frame(root, bg=BG2)
@@ -614,7 +636,7 @@ class App:
             bpb=geti(self.bpb, 4), npb=geti(self.npb, 2),
             complexity=float(self.cx.get()), population=float(self.pop.get()),
             swing=float(self.swing.get()), humanize=float(self.human.get()),
-            sevenths=self.ext.get() != "Triads", rich=self.ext.get().startswith("Rich"), style_strength=float(self.style.get()), melody_style=self.mstyle.get(), arp_style=self.arp_style.get(), flow_style=self.flow_style.get(), riff=self.riff.get(), motion_feel=self.motion_feel.get(), bass_style=self.bass_style.get(), motion_no=int(self.motion_no.get() or 1), motif_text=self.motif_text.get(), motif_bars=self.motif_bars.get(), progs=(None if self.variety.get() in ("Medium", "High") else self.cur_progs), flow=self.flow_profile, vel_shift=self.vel_shift, clean=(self.notes_mode.get() == "Clean"),
+            auto_chords=bool(self.auto_on.get()), auto_flavour=self.auto_flavour.get(), auto_mixed=bool(self.auto_mixed.get()), auto_full=bool(self.auto_full.get()), sevenths=self.ext.get() != "Triads", rich=self.ext.get().startswith("Rich"), style_strength=float(self.style.get()), melody_style=self.mstyle.get(), arp_style=self.arp_style.get(), flow_style=self.flow_style.get(), riff=self.riff.get(), motion_feel=self.motion_feel.get(), bass_style=self.bass_style.get(), motion_no=int(self.motion_no.get() or 1), motif_text=self.motif_text.get(), motif_bars=self.motif_bars.get(), progs=(None if self.variety.get() in ("Medium", "High") else self.cur_progs), flow=self.flow_profile, vel_shift=self.vel_shift, clean=(self.notes_mode.get() == "Clean"),
             pedal=bool(self.pedal_on.get()), expr=bool(self.expr_on.get()))
 
     def sync_track(self, i):
@@ -1050,6 +1072,30 @@ class App:
         except (ValueError, IndexError):
             return 3
 
+    def plan_tips(self):
+        messagebox.showinfo(
+            "Custom plan",
+            "Type the parts in order, each with its number of bars:\n\n"
+            "    Intro 8, A 16, B 16, A 16, Outro 4\n\n"
+            "Parts you can use: Intro, A, B, C, Dev, Peak, Break, Reprise, Release, Outro.\n"
+            "A second A comes back lighter (a reprise). Each part is 4 to 64 bars.\n"
+            "When this box has text, Build full track uses it instead of Length.\n"
+            "Leave it empty to use the normal Story plan.\n\n"
+            "Chords: A uses your chords (the section you are on).\n"
+            "- Auto chords OFF: B and C use your own section B and C chords if you made them "
+            "(buttons A-F), otherwise new ones.\n"
+            "- Auto chords ON: the app writes the chords of every part in the flavour you pick "
+            "(Family, Circle of fifths, 7th, 9th). Mixed flavours gives each part its own.\n"
+            "- 'Apply to Build full track' also uses Auto chords when the plan box is empty.")
+
+    def auto_changed(self):
+        if self.auto_on.get():
+            mixed = self.auto_mixed.get()
+            self.status.config(text="Auto chords ON: %s. Press Build full track."
+                               % ("a different flavour for each part" if mixed else self.auto_flavour.get()))
+        else:
+            self.status.config(text="Auto chords OFF: Build full track uses your own chords (as before).")
+
     def build_full(self):
         sec = self.current()
         if sec is None:
@@ -1058,13 +1104,32 @@ class App:
         for i in range(engine.NUM_TRACKS):
             self.sync_track(i)
         st = self.settings()
+        plan, warns = engine.parse_custom_plan(self.plan_text.get())
+        if self.plan_text.get().strip() and not plan:
+            messagebox.showwarning("Custom plan", "Could not read the plan.\n\n" + "\n".join(warns) +
+                                   "\n\nWrite it like:  Intro 8, A 16, B 16, A 16, Outro 4")
+            return
+        user_secs = [list(x.chords) if x is not None else None for x in self.sections]
         self.full, self.full_parts = engine.build_arrangement(
             st, self.tracks, self.minutes() * 60, sec.chords, sec.seed,
-            story=(self.structure.get() == "Story"))
+            story=(self.structure.get() == "Story" or (st.auto_chords and st.auto_full)),
+            plan=plan or None, user_secs=user_secs)
         self.full_bpm = st.bpm
         total = self.full_parts[-1][4]
-        self.full_info.config(text="Full track %s  -  %d sections (your chords are the Theme)" %
-                              (self.clock(total), len(self.full)))
+        note = "your chords are the Theme"
+        if plan:
+            note = "Custom plan: " + ", ".join("%s %d" % (p[0].replace("Main ", ""), p[2]) for p in self.full_parts)
+            if len(note) > 70:
+                note = "Custom plan, %d parts" % len(self.full_parts)
+        if st.auto_chords:
+            if plan or st.auto_full:
+                note += " | Auto chords: " + ("mixed" if st.auto_mixed else st.auto_flavour)
+            else:
+                note += " | Auto chords waiting (type a plan or tick Apply to Build full track)"
+        self.full_info.config(text="Full track %s  -  %d sections (%s)" %
+                              (self.clock(total), len(self.full), note))
+        if warns:
+            self.status.config(text="Custom plan: " + "; ".join(warns))
         self.show_tl(True)
         self.redraw()
 
@@ -1135,6 +1200,9 @@ class App:
                    "swing": float(self.swing.get()), "human": float(self.human.get()), "style": float(self.style.get()), "mstyle": self.mstyle.get(), "arp_style": self.arp_style.get(), "flow_style": self.flow_style.get(), "riff": self.riff.get(), "motion_feel": self.motion_feel.get(), "bass_style": self.bass_style.get(), "motion_no": self.motion_no.get(), "motif_text": self.motif_text.get(), "motif_bars": self.motif_bars.get(),
                    "seed": self.seed.get(), "lock": bool(self.lock.get()), "length": self.length.get(),
                    "structure": self.structure.get(), "layers": self.layers.get(),
+                   "plan_text": self.plan_text.get(), "auto_on": bool(self.auto_on.get()),
+                   "auto_flavour": self.auto_flavour.get(), "auto_mixed": bool(self.auto_mixed.get()),
+                   "auto_full": bool(self.auto_full.get()),
                    "notes_mode": self.notes_mode.get(), "variety": self.variety.get(),
                    "main_vol": int(self.main_vol.get()), "pedal": bool(self.pedal_on.get()),
                    "expr": bool(self.expr_on.get()), "song_mode": bool(self.song_mode.get())},
@@ -1186,6 +1254,8 @@ class App:
                  (self.bpb, "bpb"), (self.npb, "npb"), (self.ext, "ext"), (self.cx, "cx"), (self.pop, "pop"),
                  (self.swing, "swing"), (self.human, "human"), (self.style, "style"), (self.mstyle, "mstyle"), (self.arp_style, "arp_style"), (self.flow_style, "flow_style"), (self.riff, "riff"), (self.motion_feel, "motion_feel"), (self.bass_style, "bass_style"), (self.motion_no, "motion_no"), (self.motif_text, "motif_text"), (self.motif_bars, "motif_bars"), (self.seed, "seed"), (self.lock, "lock"),
                  (self.length, "length"), (self.structure, "structure"), (self.layers, "layers"),
+                 (self.plan_text, "plan_text"), (self.auto_on, "auto_on"), (self.auto_flavour, "auto_flavour"),
+                 (self.auto_mixed, "auto_mixed"), (self.auto_full, "auto_full"),
                  (self.notes_mode, "notes_mode"), (self.variety, "variety"), (self.main_vol, "main_vol"),
                  (self.pedal_on, "pedal"), (self.expr_on, "expr"), (self.song_mode, "song_mode")]
         for var, k in pairs:

@@ -230,6 +230,10 @@ class Settings:
     melody_style: str = "Off (generator)"  # how the Tune track shapes its melody (see MELODY_STYLES)
     style_strength: float = 0.8  # Flow: how often a bar copies the learned rhythm/contour of the reference
     rich: bool = False     # richer chords (9ths / maj7 / add9)
+    auto_chords: bool = False      # Story: write the chords of every part by itself (see AUTO_FLAVOURS)
+    auto_flavour: str = "Family"   # Family / Circle of fifths / 7th / 9th
+    auto_mixed: bool = False       # a different flavour for each part (ignores auto_flavour)
+    auto_full: bool = False        # also use Auto chords when no Custom plan is typed
     motif_seed: int = 0    # when set, the Tune motif comes from this seed (same tune across sections)
     progs: object = None   # optional list of progressions (a mood overrides the default)
 
@@ -1858,14 +1862,113 @@ def _story_polish(sec, tracks, kind, prev_kind, next_kind):
             sec.notes[i] = keep or sec.notes[i]
 
 
-def build_story(st, tracks, target_sec, home, base_seed):
+# ---- Custom plan ("Intro 8, A 16, B 16, A 16, Outro 4") and Auto chords ----------------------
+_PLAN_NAMES = {
+    "intro": "Intro", "a": "A", "main": "A", "maina": "A", "theme": "A", "b": "B", "mainb": "B",
+    "c": "C", "mainc": "C", "dev": "Dev", "development": "Dev", "peak": "Peak", "build": "Peak",
+    "break": "Break", "breakdown": "Break", "reprise": "Reprise", "release": "Release",
+    "outro": "Outro", "end": "Outro", "ending": "Outro",
+}
+_PLAN_LABELS = {"Intro": "Intro", "A": "Main A", "B": "Main B", "C": "Main C", "Dev": "Development",
+                "Peak": "Emotional peak", "Break": "Breakdown", "Reprise": "Main A reprise",
+                "Release": "Emotional release", "Outro": "Outro"}
+
+
+def parse_custom_plan(text):
+    """'Intro 8, A 16, B 16, A 16, Outro 4' -> ([(label, kind, bars), ...], [warnings]).
+    A second 'A' becomes a lighter reprise. Parts are at least 4 bars and at most 64."""
+    import re
+    plan, warns, seen_a, seen_other = [], [], False, False
+    for tok in re.split(r"[,;\n+>]+|\s{2,}", text or ""):
+        tok = tok.strip()
+        if not tok:
+            continue
+        m = re.match(r"^([A-Za-z ]+?)\s*[:=x-]?\s*(\d+)\s*(?:bars?|b)?$", tok)
+        if not m:
+            warns.append("Could not read '%s' (write it like  A 16 )" % tok)
+            continue
+        name = re.sub(r"[^a-z]", "", m.group(1).lower())
+        kind = _PLAN_NAMES.get(name)
+        if kind is None:
+            warns.append("Unknown part '%s' (use Intro, A, B, C, Dev, Peak, Break, Reprise, Release, Outro)"
+                         % m.group(1).strip())
+            continue
+        bars = int(m.group(2))
+        if bars < 4:
+            warns.append("%s %d is too short - made it 4 bars" % (m.group(1).strip(), bars))
+            bars = 4
+        if bars > 64:
+            warns.append("%s %d is too long - made it 64 bars" % (m.group(1).strip(), bars))
+            bars = 64
+        label = _PLAN_LABELS[kind]
+        if kind == "A":
+            if seen_a and seen_other:
+                kind, label = "Reprise", "Main A (again)"
+            elif seen_a:
+                label = "Main A (repeat)"
+            seen_a = True
+        elif kind not in ("Intro", "Outro"):
+            seen_other = True
+        plan.append((label, kind, bars))
+    return plan, warns
+
+
+AUTO_FLAVOURS = ["Family", "Circle of fifths", "7th", "9th"]
+# what Mixed uses for each part
+_MIXED = {"Intro": "Family", "A": "Family", "Outro": "Family", "Dev": "7th", "B": "Circle of fifths",
+          "C": "9th", "Peak": "9th", "Break": "7th", "Release": "9th", "Reprise": "9th"}
+_CIRCLE_PROGS = [[0, 5, 1, 4], [2, 5, 1, 4], [5, 1, 4, 0], [3, 5, 1, 4]]   # steps down the circle of fifths
+
+
+def _nine(c):
+    if c.q in ("", "maj7", "6", "add9"):
+        return Chord(c.root, "maj9", c.bass)
+    if c.q in ("m", "m7", "madd9"):
+        return Chord(c.root, "m9", c.bass)
+    return c
+
+
+def _flavour_chord(st, c, flavour):
+    """Same chord degree, other colour: Family = triads, 7th = sevenths, 9th = 9ths."""
+    parent = SCALES[PARENT.get(st.scale, st.scale)]
+    deg = next((d for d in range(7) if scale_pitch(parent, d, 0) % 12 == c.root), None)
+    if deg is None:
+        return c
+    if flavour == "Family":
+        out = degree_chord(st, deg, False)
+    elif flavour == "9th":
+        out = _nine(degree_chord(st, deg, True))
+    else:
+        out = degree_chord(st, deg, True)
+    return Chord(out.root, out.q, c.bass)
+
+
+def _flavour_part(st, chords, flavour):
+    return [_flavour_chord(st, c, flavour) for c in chords]
+
+
+def _circle_chords(st, n, idx, flavour):
+    prog = _CIRCLE_PROGS[idx % len(_CIRCLE_PROGS)]
+    sev = flavour != "Family"
+    out = [degree_chord(st, prog[i % len(prog)], sev) for i in range(n)]
+    return [_nine(c) for c in out] if flavour == "9th" else out
+
+
+def build_story(st, tracks, target_sec, home, base_seed, plan=None, user_secs=None):
     rng = random.Random(base_seed * 31 + 11)
     bar_sec = st.bpb * 60.0 / st.bpm
-    total_bars = max(16, int(round(target_sec / bar_sec)))
-    minutes = target_sec / 60.0
-    key = 3 if minutes <= 4 else 5 if minutes <= 6 else 7 if minutes <= 8.5 else 10
-    plan = STORY_PLANS[key]
-    sizes = story_sizes(plan, total_bars)
+    custom_plan = bool(plan)
+    if custom_plan:
+        sizes = [b for _, _, b in plan]
+        plan = [(lab, kind, b) for lab, kind, b in plan]
+    else:
+        total_bars = max(16, int(round(target_sec / bar_sec)))
+        minutes = target_sec / 60.0
+        key = 3 if minutes <= 4 else 5 if minutes <= 6 else 7 if minutes <= 8.5 else 10
+        plan = STORY_PLANS[key]
+        sizes = story_sizes(plan, total_bars)
+    auto = st.auto_chords and (custom_plan or st.auto_full)
+    user_secs = user_secs or [None] * 6
     sec_bars = len(home) if home else 8
     tonic = degree_chord(st, 0, st.sevenths)
     home_key = tuple(home[:4])
@@ -1885,13 +1988,24 @@ def build_story(st, tracks, target_sec, home, base_seed):
     sections, parts, acc = [], [], 0.0
     nb = 0
     for k, ((label, kind, _w), b) in enumerate(zip(plan, sizes)):
+        fl = (_MIXED.get(kind, "Family") if st.auto_mixed else st.auto_flavour) if auto else None
         if kind in ("B", "C"):
-            chords = cycle(alts[nb % len(alts)], b)
+            mine = user_secs[1 if kind == "B" else 2] if (custom_plan and not auto) else None
+            if mine and tuple(mine[:4]) != home_key:
+                chords = cycle(list(mine), b)
+            elif auto and fl == "Circle of fifths":
+                chords = _circle_chords(st, b, nb + 1, fl)
+            else:
+                chords = cycle(alts[nb % len(alts)], b)
+                if auto:
+                    chords = _flavour_part(st, chords, fl)
             nb += 1
         elif kind in ("Dev", "Peak"):
-            chords = vary_chords(cycle(home, b), rng)
+            chords = vary_chords(cycle(_flavour_part(st, home, fl) if auto else home, b), rng)
+            if auto and fl in ("7th", "9th"):
+                chords = _flavour_part(st, chords, fl)
         else:
-            chords = cycle(home, b)
+            chords = cycle(_flavour_part(st, home, fl) if auto else home, b)
         if kind == "Outro":
             chords[-1] = tonic
             if len(chords) > 1:
@@ -1922,7 +2036,9 @@ def build_story(st, tracks, target_sec, home, base_seed):
     return sections, parts
 
 
-def build_arrangement(st, tracks, target_sec, home, base_seed, story=False):
+def build_arrangement(st, tracks, target_sec, home, base_seed, story=False, plan=None, user_secs=None):
+    if plan:
+        return build_story(st, tracks, target_sec, home, base_seed, plan=plan, user_secs=user_secs)
     if story and target_sec <= 12 * 60:
         return build_story(st, tracks, target_sec, home, base_seed)
     """Turn one idea into a full track of about target_sec seconds:
