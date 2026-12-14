@@ -103,6 +103,71 @@ def undoable(fn):
     return wrapper
 
 
+def _ui_cfg_path():
+    return os.path.join(os.path.expanduser("~"), ".calmcomposer_ui.json")
+
+
+def load_ui_mode():
+    try:
+        with open(_ui_cfg_path(), "r", encoding="utf-8") as f:
+            return json.load(f).get("mode", "simple")
+    except Exception:
+        return "simple"
+
+
+def save_ui_mode(mode):
+    try:
+        with open(_ui_cfg_path(), "w", encoding="utf-8") as f:
+            json.dump({"mode": mode}, f)
+    except Exception:
+        pass
+
+
+class Tip:
+    """Small hover help: a short plain-words explanation next to the mouse."""
+    def __init__(self, widget, text):
+        self.w, self.text, self.tw, self.job = widget, text, None, None
+        widget.bind("<Enter>", self._enter, add="+")
+        widget.bind("<Leave>", self._leave, add="+")
+        widget.bind("<ButtonPress>", self._leave, add="+")
+
+    def _enter(self, e=None):
+        self._leave()
+        self.job = self.w.after(550, self._show)
+
+    def _leave(self, e=None):
+        if self.job:
+            try:
+                self.w.after_cancel(self.job)
+            except Exception:
+                pass
+            self.job = None
+        if self.tw:
+            try:
+                self.tw.destroy()
+            except Exception:
+                pass
+            self.tw = None
+
+    def _show(self):
+        self.job = None
+        try:
+            tw = tk.Toplevel(self.w)
+            tw.wm_overrideredirect(True)
+            tw.wm_geometry("+%d+%d" % (self.w.winfo_pointerx() + 14, self.w.winfo_pointery() + 18))
+            tk.Label(tw, text=self.text, bg="#2b3040", fg="#e8ecf5", justify="left", wraplength=320,
+                     relief="solid", bd=1, padx=8, pady=5, font=("Segoe UI", 9)).pack()
+            self.tw = tw
+        except Exception:
+            self.tw = None
+
+
+def tip(widget, text):
+    if widget is not None and text:
+        Tip(widget, text)
+    return widget
+
+
 class App:
     def __init__(self, root):
         self.root = root
@@ -165,11 +230,17 @@ class App:
         s.configure("Treeview", background=FIELD, fieldbackground=FIELD, foreground=FG, rowheight=22, borderwidth=0)
         s.map("Treeview", background=[("selected", SEL)], foreground=[("selected", "#ffffff")])
         s.configure("Horizontal.TScale", background=PANEL, troughcolor=FIELD)
+        s.configure("TNotebook", background=PANEL, borderwidth=0)
+        s.configure("TNotebook.Tab", background=FIELD, foreground=FG, padding=(12, 4))
+        s.map("TNotebook.Tab", background=[("selected", SEL)], foreground=[("selected", "#ffffff")])
         self.root.option_add("*TCombobox*Listbox.background", FIELD)
         self.root.option_add("*TCombobox*Listbox.foreground", FG)
         self.root.option_add("*TCombobox*Listbox.selectBackground", SEL)
 
     def _vars(self):
+        self.adv = tk.IntVar(value=1 if load_ui_mode() == "advanced" else 0)
+        self._adv_items = []      # (widget, pack options): shown only in Advanced
+        self._simple_items = []   # shown only in Simple
         self.preset = tk.StringVar(value="Calm Piano")
         self.mood = tk.StringVar(value="")
         self.layers = tk.StringVar(value="Preset")
@@ -282,6 +353,15 @@ class App:
 
         rf = tk.Frame(tb, bg=BG)
         rf.grid(row=0, column=2, sticky="e")
+        seg = pill(rf)
+        seg.pack(side="left", padx=(0, 8))
+        for txt_, val_, tt_ in (("Simple", 0, "Simple: only what you need to make a song. Hidden controls keep their settings."),
+                                ("Advanced", 1, "Advanced: every control (patterns, custom plan, auto chords, more sliders).")):
+            rb_ = tk.Radiobutton(seg, text=txt_, variable=self.adv, value=val_, indicatoron=False, command=self.apply_mode,
+                                 bg=FIELD, fg=FG, selectcolor=SEL, activebackground=SEL, activeforeground="#ffffff",
+                                 relief="flat", bd=0, highlightthickness=0, font=("Segoe UI", 10), padx=10, pady=5)
+            rb_.pack(side="left", padx=1, pady=2)
+            tip(rb_, tt_)
         chips = pill(rf)
         chips.pack(side="left", padx=(0, 8))
         self.chip_bpm = tk.Label(chips, bg=FIELD, fg=FG, font=("Consolas", 10))
@@ -350,48 +430,66 @@ class App:
                            width=3, command=self.on_section, bg=FIELD, fg=FG, selectcolor=SEL,
                            activebackground=SEL, activeforeground=FG, relief="flat",
                            highlightthickness=0).pack(side="left", padx=1)
-        ttk.Checkbutton(top, text="Song mode (play A to F)", variable=self.song_mode).pack(side="left", padx=(14, 0))
-        ttk.Label(top, text="Layers").pack(side="left", padx=(20, 4))
-        lc = ttk.Combobox(top, textvariable=self.layers, values=["Preset", "Full", "Minimal"], state="readonly", width=8)
+        tip(ttk.Checkbutton(top, text="Song mode (play A to F)", variable=self.song_mode), "Plays the sections A, B, C... one after the other instead of only the one you are on.").pack(side="left", padx=(14, 0))
+        adv_hdr = ttk.Frame(top)
+        adv_hdr.pack(side="left")
+        self._adv_items.append((adv_hdr, dict(side="left")))
+        ttk.Label(adv_hdr, text="Layers").pack(side="left", padx=(20, 4))
+        lc = ttk.Combobox(adv_hdr, textvariable=self.layers, values=["Preset", "Full", "Minimal"], state="readonly", width=8)
         lc.pack(side="left")
         lc.bind("<<ComboboxSelected>>", lambda e: self.apply_layers())
-        ttk.Label(top, text="Notes").pack(side="left", padx=(16, 4))
-        nc = ttk.Combobox(top, textvariable=self.notes_mode, values=["Normal", "Clean"], state="readonly", width=7)
+        tip(lc, "How many tracks play. Preset = what the preset chose. Full = all tracks. Minimal = only the main ones.")
+        ttk.Label(adv_hdr, text="Notes").pack(side="left", padx=(16, 4))
+        nc = ttk.Combobox(adv_hdr, textvariable=self.notes_mode, values=["Normal", "Clean"], state="readonly", width=7)
         nc.pack(side="left")
         nc.bind("<<ComboboxSelected>>", lambda e: self.on_notes_mode())
+        tip(nc, "Clean = fewer, tidier notes that do not overlap. Normal = the full generated notes.")
+        ttk.Label(adv_hdr, text="Variety").pack(side="left", padx=(16, 4))
+        vc = ttk.Combobox(adv_hdr, textvariable=self.variety, values=["Off", "Low", "Medium", "High"], state="readonly",
+                          width=7)
+        vc.pack(side="left")
+        tip(vc, "How much GO changes the key, speed and chords each time. Off = keeps your settings.")
+
+        # full song row
         top2 = ttk.Frame(root, padding=(10, 0, 10, 6))
         top2.pack(side="top", fill="x")
-        ttk.Label(top, text="Variety").pack(side="left", padx=(16, 4))
-        ttk.Combobox(top, textvariable=self.variety, values=["Off", "Low", "Medium", "High"], state="readonly",
-                     width=7).pack(side="left")
+        ttk.Label(top2, text="Full song", font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 10))
         ttk.Label(top2, text="Length").pack(side="left", padx=(0, 4))
-        ttk.Combobox(top2, textvariable=self.length, values=["3 min", "5 min", "7 min", "10 min", "30 min", "60 min", "120 min"],
-                     state="readonly", width=8).pack(side="left")
-        ttk.Label(top2, text="Structure").pack(side="left", padx=(12, 4))
-        ttk.Combobox(top2, textvariable=self.structure, values=["Story", "Auto"], state="readonly",
-                     width=6).pack(side="left")
-        ttk.Button(top2, text="Build full track", command=self.build_full).pack(side="left", padx=(10, 4))
-        ttk.Button(top2, text="Play / Stop full", command=self.toggle_full).pack(side="left", padx=4)
-        ttk.Button(top2, text="Timeline", command=self.toggle_tl).pack(side="left", padx=4)
+        lenc = ttk.Combobox(top2, textvariable=self.length, values=["3 min", "5 min", "7 min", "10 min", "30 min", "60 min", "120 min"],
+                            state="readonly", width=8)
+        lenc.pack(side="left")
+        tip(lenc, "How long the full track should be. A custom plan (Advanced) overrides this.")
+        tip(ttk.Button(top2, text="Build full track", command=self.build_full), "Builds the whole song (intro, main parts, ending) from the section you are on.").pack(side="left", padx=(12, 4))
+        tip(ttk.Button(top2, text="Play / Stop full", command=self.toggle_full), "Listen to the full track you built.").pack(side="left", padx=4)
+        tip(ttk.Button(top2, text="Timeline", command=self.toggle_tl), "Shows or hides the map of the full track (parts and where they are).").pack(side="left", padx=4)
         self.full_info = tk.Label(top2, text="", bg=PANEL, fg=MUTED, anchor="w")
         self.full_info.pack(side="left", padx=10)
+
+        # advanced song options
         top3 = ttk.Frame(root, padding=(10, 0, 10, 6))
         top3.pack(side="top", fill="x")
-        ttk.Label(top3, text="Custom plan").pack(side="left", padx=(0, 4))
-        pe = ttk.Entry(top3, textvariable=self.plan_text, width=38)
+        self._adv_items.append((top3, dict(side="top", fill="x", after=top2)))
+        ttk.Label(top3, text="Structure").pack(side="left", padx=(0, 4))
+        stc = ttk.Combobox(top3, textvariable=self.structure, values=["Story", "Auto"], state="readonly", width=6)
+        stc.pack(side="left")
+        tip(stc, "Story = intro, build-up, peak, calm ending (best for relaxing music). Auto = repeats the parts in a simple pattern.")
+        ttk.Label(top3, text="Custom plan").pack(side="left", padx=(14, 4))
+        pe = ttk.Entry(top3, textvariable=self.plan_text, width=34)
         pe.pack(side="left")
         pe.bind("<Return>", lambda e: self.build_full())
-        ttk.Button(top3, text="?", width=2, command=self.plan_tips).pack(side="left", padx=(4, 10))
-        ttk.Checkbutton(top3, text="Auto chords", variable=self.auto_on,
-                        command=self.auto_changed).pack(side="left", padx=(0, 6))
+        tip(pe, "Type your own layout, e.g.  Intro 8, A 16, B 16, A 16, Outro 4  then press Build full track. Empty = use Length and Structure.")
+        tip(ttk.Button(top3, text="?", width=2, command=self.plan_tips), "Help for the custom plan.").pack(side="left", padx=(4, 10))
+        tip(ttk.Checkbutton(top3, text="Auto chords", variable=self.auto_on, command=self.auto_changed),
+            "ON: the app writes the chords of every part by itself. OFF: it uses the chords you typed or made.").pack(side="left", padx=(0, 6))
         self.auto_combo = ttk.Combobox(top3, textvariable=self.auto_flavour, values=engine.AUTO_FLAVOURS,
                                        state="readonly", width=14)
         self.auto_combo.pack(side="left")
         self.auto_combo.bind("<<ComboboxSelected>>", lambda e: self.auto_changed())
-        ttk.Checkbutton(top3, text="Mixed flavours", variable=self.auto_mixed,
-                        command=self.auto_changed).pack(side="left", padx=(10, 0))
-        ttk.Checkbutton(top3, text="Apply to Build full track", variable=self.auto_full,
-                        command=self.auto_changed).pack(side="left", padx=(10, 0))
+        tip(self.auto_combo, "Family = simple triads. Circle of fifths = smooth movement. 7th = warm. 9th = dreamy.")
+        tip(ttk.Checkbutton(top3, text="Mixed flavours", variable=self.auto_mixed, command=self.auto_changed),
+            "Each part gets its own flavour (ignores the box on the left).").pack(side="left", padx=(10, 0))
+        tip(ttk.Checkbutton(top3, text="Apply to Build full track", variable=self.auto_full, command=self.auto_changed),
+            "Also use Auto chords when the Custom plan box is empty.").pack(side="left", padx=(10, 0))
 
         # bottom panel (packed before the middle so it is never cut off)
         sbar = tk.Frame(root, bg=BG2)
@@ -405,12 +503,16 @@ class App:
         btns = ttk.Frame(bot)
         btns.pack(side="right", padx=(10, 0))
 
-        def inl(parent, label, make, padx=(0, 12)):
+        def inl(parent, label, make, padx=(0, 12), tt=None):
             f = ttk.Frame(parent)
-            ttk.Label(f, text=label).pack(side="left", padx=(0, 4))
+            lb = ttk.Label(f, text=label)
+            lb.pack(side="left", padx=(0, 4))
             w = make(f)
             w.pack(side="left")
             f.pack(side="left", padx=padx)
+            if tt:
+                tip(lb, tt)
+                tip(w, tt)
             return w
 
         def combo(var, values, width, handler):
@@ -429,30 +531,36 @@ class App:
 
         r1 = ttk.Frame(ctl)
         r1.pack(anchor="w", fill="x")
-        inl(r1, "Key", combo(self.key, engine.NOTE_NAMES, 4, self.regen_same))
-        inl(r1, "Scale", combo(self.scale, list(engine.SCALES), 16, self.on_scale))
+        inl(r1, "Key", combo(self.key, engine.NOTE_NAMES, 4, self.regen_same), tt="The home note of the music.")
+        inl(r1, "Scale", combo(self.scale, list(engine.SCALES), 16, self.on_scale), tt="The mood: major = bright, minor = sad, pentatonic = simple and calm.")
         sp = inl(r1, "BPM", lambda f: ttk.Spinbox(f, from_=40, to=160, textvariable=self.bpm,
-                                                  width=5, command=self.restart_if_playing))
+                                                  width=5, command=self.restart_if_playing), tt="Speed. Relaxing music is often 55 to 80.")
         sp.bind("<Return>", lambda e: self.restart_if_playing())
-        inl(r1, "Bars", combo(self.bars, [4, 8, 16, 32], 4, self.regen_same))
-        inl(r1, "Beats/bar", combo(self.bpb, [3, 4, 5, 6], 4, self.regen_same))
-        inl(r1, "Notes/beat", combo(self.npb, [1, 2, 3, 4], 4, self.regen_same))
-        inl(r1, "Chords", combo(self.ext, ["Triads", "7th chords", "Rich 9ths"], 10, self.regen_same))
+        inl(r1, "Bars", combo(self.bars, [4, 8, 16, 32], 4, self.regen_same), tt="How long one section is (in bars).")
+        inl(r1, "Chords", combo(self.ext, ["Triads", "7th chords", "Rich 9ths"], 10, self.regen_same), tt="Triads = simple. 7th = warm. Rich 9ths = dreamy.")
+        adv1 = ttk.Frame(r1)
+        adv1.pack(side="left")
+        self._adv_items.append((adv1, dict(side="left")))
+        inl(adv1, "Beats/bar", combo(self.bpb, [3, 4, 5, 6], 4, self.regen_same), tt="4 = normal. 3 = waltz feel.")
+        inl(adv1, "Notes/beat", combo(self.npb, [1, 2, 3, 4], 4, self.regen_same), tt="How many small steps in each beat (more = busier).")
 
         r2 = ttk.Frame(ctl)
         r2.pack(anchor="w", pady=(6, 0), fill="x")
-        inl(r2, "Complexity", slider(self.cx))
-        inl(r2, "Population", slider(self.pop))
-        inl(r2, "Swing", slider(self.swing))
-        inl(r2, "Humanize", slider(self.human))
-        inl(r2, "Style", slider(self.style))
+        inl(r2, "Complexity", slider(self.cx), tt="Low = few simple notes. High = more notes and movement.")
+        inl(r2, "Humanize", slider(self.human), tt="Makes timing and loudness a little uneven, like a real player.")
+        adv2 = ttk.Frame(r2)
+        adv2.pack(side="left")
+        self._adv_items.append((adv2, dict(side="left")))
+        inl(adv2, "Population", slider(self.pop), tt="How full the arrangement is: how many tracks are active.")
+        inl(adv2, "Swing", slider(self.swing), tt="Pushes every second note late for a lazy, rolling feel.")
+        inl(adv2, "Style", slider(self.style), tt="How strongly the chosen pattern styles shape the notes.")
 
         def seed_box(f):
             box = ttk.Frame(f)
             ttk.Entry(box, textvariable=self.seed, width=9).pack(side="left")
             ttk.Checkbutton(box, text="Lock", variable=self.lock).pack(side="left", padx=4)
             return box
-        inl(r2, "Seed", seed_box)
+        inl(adv2, "Seed", seed_box, tt="The number behind the random choices. Lock it to keep the same idea while you change settings.")
 
         r3 = ttk.Frame(ctl)
         r3.pack(anchor="w", pady=(6, 0), fill="x")
@@ -461,17 +569,31 @@ class App:
         self.prog_entry = ttk.Entry(r3, textvariable=self.prog_text, width=36)
         self.prog_entry.pack(side="left")
         self.prog_entry.bind("<Return>", lambda e: self.apply_progression())
-        ttk.Button(r3, text="Apply", command=self.apply_progression).pack(side="left", padx=6)
-        ttk.Button(r3, text="Import MIDI chords", command=self.import_midi).pack(side="left")
-        ttk.Button(r3, text="MIDI Library...", command=self.open_library).pack(side="left", padx=6)
-        ttk.Button(r3, text="Chord Tree...", command=self.open_tree).pack(side="left")
-        ttk.Button(r3, text="Learn from MIDI...", command=self.learn_midi).pack(side="left", padx=6)
+        tip(self.prog_entry, "Type your own chords, e.g.  Am F C G  then press Apply chords.")
+        tip(ttk.Button(r3, text="Apply chords", command=self.apply_progression), "Use the chords typed in the box.").pack(side="left", padx=6)
+        adv3 = ttk.Frame(r3)
+        adv3.pack(side="left")
+        self._adv_items.append((adv3, dict(side="left")))
+        ct = ttk.Menubutton(adv3, text="Chord tools \u25be")
+        cm = tk.Menu(ct, tearoff=0, bg=FIELD, fg=FG, activebackground=SEL, activeforeground="#ffffff", bd=0)
+        cm.add_command(label="Import chords from a MIDI file", command=self.import_midi)
+        cm.add_command(label="Chord Tree...", command=self.open_tree)
+        cm.add_command(label="Learn from MIDI...", command=self.learn_midi)
+        ct.config(menu=cm)
+        ct.pack(side="left", padx=4)
+        tip(ct, "Import chords from a MIDI file, build chords with the Chord Tree, or teach the app your own MIDI style.")
 
-        ttk.Button(btns, text="GO", style="Go.TButton", command=self.go, width=12).pack(fill="x")
+        goB = ttk.Button(btns, text="GO", style="Go.TButton", command=self.go, width=12)
+        goB.pack(fill="x")
+        tip(goB, "Make a brand-new idea: new chords and new notes.")
         bb = ttk.Frame(btns)
         bb.pack(fill="x", pady=(4, 0))
-        ttk.Button(bb, text="Gen Chords", command=self.gen_chords).pack(side="left", fill="x", expand=True)
-        ttk.Button(bb, text="New ideas", command=self.gen_variation).pack(side="left", fill="x", expand=True, padx=(4, 0))
+        gcB = ttk.Button(bb, text="New chords", command=self.gen_chords)
+        gcB.pack(side="left", fill="x", expand=True)
+        tip(gcB, "Change only the chords. The rest follows the new chords.")
+        niB = ttk.Button(bb, text="New notes", command=self.gen_variation)
+        niB.pack(side="left", fill="x", expand=True, padx=(4, 0))
+        tip(niB, "Keep the same chords and bass. Make new notes on the melody-type tracks.")
 
         # middle: track rows (left) + lanes canvas (right)
         mid = tk.Frame(root, bg=BG)
@@ -487,48 +609,72 @@ class App:
         cf.pack_propagate(False)
         tk.Label(cf, text="Chords  (click a chord to change it)", bg=PANEL, fg=MUTED).pack(anchor="w", padx=10, pady=8)
 
-        pf = tk.Frame(left, bg=PANEL)
-        pf.pack(fill="x", padx=8, pady=(6, 0))
-        tk.Label(pf, text="Patterns", bg=PANEL, fg="#ffffff", font=("Segoe UI", 10, "bold")).grid(
-            row=0, column=0, columnspan=3, sticky="w", pady=(0, 4))
-        for r_, (lab, var, vals, key_) in enumerate((("Arp style", self.arp_style, engine.ARP_STYLES, "arp"),
-                                                      ("Flow style", self.flow_style, engine.FLOW_STYLES, "flow"),
-                                                      ("Tune style", self.mstyle, engine.MELODY_STYLES, "tune"),
-                                                      ("Riff A-Z", self.riff, engine.RIFFS, "riff"),
-                                                      ("Bass style", self.bass_style, engine.BASS_STYLES, "bass")), start=1):
-            tk.Label(pf, text=lab, bg=PANEL, fg=FG).grid(row=r_, column=0, sticky="w", pady=2)
-            cb = ttk.Combobox(pf, textvariable=var, values=vals, state="readonly", width=24)
-            cb.grid(row=r_, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=2)
+        pwrap = tk.Frame(left, bg=PANEL)
+        pwrap.pack(fill="x", padx=8, pady=(6, 0))
+        self.simple_hint = tk.Label(pwrap, bg=PANEL, fg=MUTED, justify="left", anchor="w", wraplength=385,
+                                    text="Simple mode: patterns, riffs and motifs are hidden (they keep their settings). Switch to Advanced to change them.")
+        self._simple_items.append((self.simple_hint, dict(fill="x", pady=4)))
+        pf = tk.Frame(pwrap, bg=PANEL)
+        self.pat_frame = pf
+        self._adv_items.append((pf, dict(fill="x")))
+        tk.Label(pf, text="Patterns", bg=PANEL, fg="#ffffff", font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(0, 4))
+        nbk = ttk.Notebook(pf)
+        nbk.pack(fill="x")
+        t1 = tk.Frame(nbk, bg=PANEL)
+        t2 = tk.Frame(nbk, bg=PANEL)
+        nbk.add(t1, text="Styles")
+        nbk.add(t2, text="Melody")
+
+        def prow(parent, r_, lab, var, vals, key_, tt):
+            lb_ = tk.Label(parent, text=lab, bg=PANEL, fg=FG)
+            lb_.grid(row=r_, column=0, sticky="w", pady=3, padx=(4, 0))
+            cb = ttk.Combobox(parent, textvariable=var, values=vals, state="readonly", width=24)
+            cb.grid(row=r_, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=3)
             cb.bind("<<ComboboxSelected>>", lambda e, k=key_: self.pattern_picked(k))
-        tk.Label(pf, text="Motion trk", bg=PANEL, fg=FG).grid(row=6, column=0, sticky="w", pady=(6, 2))
-        mf_ = tk.Frame(pf, bg=PANEL)
-        mf_.grid(row=6, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=(6, 2))
+            tip(lb_, tt)
+            tip(cb, tt)
+
+        prow(t1, 0, "Arp style", self.arp_style, engine.ARP_STYLES, "arp", "How the Arp track plays its notes (up, down, wave...).")
+        prow(t1, 1, "Flow style", self.flow_style, engine.FLOW_STYLES, "flow", "How the Flow track moves slowly between notes.")
+        prow(t1, 2, "Bass style", self.bass_style, engine.BASS_STYLES, "bass", "The rhythm of the bass track.")
+        tk.Label(t1, text="Motion trk", bg=PANEL, fg=FG).grid(row=3, column=0, sticky="w", pady=(8, 3), padx=(4, 0))
+        mf_ = tk.Frame(t1, bg=PANEL)
+        mf_.grid(row=3, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=(8, 3))
         c1 = ttk.Combobox(mf_, textvariable=self.motion_feel, values=engine.MOTION_FEELS, state="readonly", width=14)
         c1.pack(side="left")
         c2 = ttk.Combobox(mf_, textvariable=self.motion_no, values=engine.MOTION_NUMBERS, state="readonly", width=4)
         c2.pack(side="left", padx=(6, 0))
+        tip(c1, "The feel of the Motion track (a gentle moving line).")
+        tip(c2, "Which of the ready-made motion patterns to use.")
         for c_ in (c1, c2):
             c_.bind("<<ComboboxSelected>>", lambda e: self.pattern_picked("motion"))
-        tk.Label(pf, text="My motif", bg=PANEL, fg=FG).grid(row=7, column=0, sticky="w", pady=(8, 2))
-        me = ttk.Entry(pf, textvariable=self.motif_text, width=25)
-        me.grid(row=7, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=(8, 2))
-        tk.Label(pf, text="In bars", bg=PANEL, fg=FG).grid(row=8, column=0, sticky="w", pady=2)
-        be = ttk.Entry(pf, textvariable=self.motif_bars, width=11)
-        be.grid(row=8, column=1, sticky="w", padx=(8, 0), pady=2)
-        bf_ = tk.Frame(pf, bg=PANEL)
-        bf_.grid(row=8, column=2, sticky="w", padx=6)
-        ttk.Button(bf_, text="Apply", command=lambda: self.motif_changed(True)).pack(side="left")
+
+        prow(t2, 0, "Tune style", self.mstyle, engine.MELODY_STYLES, "tune", "The kind of tune the Tune track plays.")
+        prow(t2, 1, "Riff A-Z", self.riff, engine.RIFFS, "riff", "A ready-made short melody shape (riff) to build the tune from.")
+        lb_ = tk.Label(t2, text="My motif", bg=PANEL, fg=FG)
+        lb_.grid(row=2, column=0, sticky="w", pady=(8, 3), padx=(4, 0))
+        me = ttk.Entry(t2, textvariable=self.motif_text, width=25)
+        me.grid(row=2, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=(8, 3))
+        tip(me, "Your own short melody, e.g.  E5 F#5 A5 E5. It repeats in the bars you choose.")
+        tk.Label(t2, text="In bars", bg=PANEL, fg=FG).grid(row=3, column=0, sticky="w", pady=3, padx=(4, 0))
+        be = ttk.Entry(t2, textvariable=self.motif_bars, width=11)
+        be.grid(row=3, column=1, sticky="w", padx=(8, 0), pady=3)
+        tip(be, "Which bars play the motif, e.g.  3-4, 7-8. Empty = 3-4, 7-8.")
+        bf_ = tk.Frame(t2, bg=PANEL)
+        bf_.grid(row=3, column=2, sticky="w", padx=6)
+        ttk.Button(bf_, text="Apply motif", command=lambda: self.motif_changed(True)).pack(side="left")
         ttk.Button(bf_, text="Tips", command=self.motif_tips).pack(side="left", padx=(4, 0))
-        tk.Label(pf, text="Motif list", bg=PANEL, fg=FG).grid(row=9, column=0, sticky="w", pady=2)
+        tk.Label(t2, text="Motif list", bg=PANEL, fg=FG).grid(row=4, column=0, sticky="w", pady=3, padx=(4, 0))
         self.motif_pick = tk.StringVar(value="")
-        mp = ttk.Combobox(pf, textvariable=self.motif_pick, values=["Off"] + engine.MOTIF_NAMES, state="readonly", width=24)
-        mp.grid(row=9, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=2)
+        mp = ttk.Combobox(t2, textvariable=self.motif_pick, values=["Off"] + engine.MOTIF_NAMES, state="readonly", width=24)
+        mp.grid(row=4, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=3)
         mp.bind("<<ComboboxSelected>>", lambda e: self.pick_motif())
+        tip(mp, "Ready-made motifs. Off = no motif. (Plays on both Melody and Tune tracks.)")
         for w_ in (me, be):
             w_.bind("<Return>", lambda e: self.motif_changed())
             w_.bind("<FocusOut>", lambda e: self.motif_changed())
-        tk.Label(pf, text="e.g.  E5 F#5 A5 E5  or  E5 - F#5 - A5 - E5.  Bars: 3-4, 7-8 (empty = 3-4, 7-8). Plays on a Tune or Melody track. Press Apply.",
-                 bg=PANEL, fg=MUTED, justify="left", anchor="w", wraplength=385).grid(row=10, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        tk.Label(t2, text="Plays on a Tune or Melody track. Press Apply motif.",
+                 bg=PANEL, fg=MUTED, justify="left", anchor="w", wraplength=360).grid(row=5, column=0, columnspan=3, sticky="w", pady=(4, 6), padx=4)
 
         right = tk.Frame(mid, bg=BG)
         right.pack(side="left", fill="both", expand=True)
@@ -581,8 +727,24 @@ class App:
         self.vcanvas.bind("<B1-Motion>", self.vel_drag)
         self.vcanvas.bind("<ButtonRelease-1>", self.vel_release)
 
+        self.apply_mode()
         if not self.midi.ok:
             self.status.config(text="Preview: Windows only")
+
+    def apply_mode(self):
+        adv = bool(self.adv.get())
+        save_ui_mode("advanced" if adv else "simple")
+        for w, opt in self._adv_items:
+            w.pack_forget()
+        for w, opt in self._simple_items:
+            w.pack_forget()
+        for w, opt in (self._adv_items if adv else self._simple_items):
+            o = dict(opt)
+            ref = o.get("after")
+            if ref is not None and not ref.winfo_ismapped():
+                o.pop("after")
+            w.pack(**o)
+        self.status.config(text="Advanced mode: all controls shown." if adv else "Simple mode: the basics only. Hidden controls keep their settings.")
 
     def _track_row(self, parent, i):
         v = self.tv[i]
@@ -845,7 +1007,7 @@ class App:
                 self.motion_feel.set("Adagio")
             self.tv[i]["oct"].set(3)
             self.tv[i]["mute"].set(False)
-            self.status.config(text="Motion track: pick the feel and number in Patterns > Motion trk.")
+            self.status.config(text="Motion track: pick the feel and number in Patterns > Styles > Motion trk.")
         self.sync_track(i)
         self.regen_one(i)
 
