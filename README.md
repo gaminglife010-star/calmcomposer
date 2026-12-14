@@ -184,3 +184,6 @@ nicer piano / Rhodes, then layer your own rain, birds and water recordings.
 - Chord extras (import MIDI chords, Chord Tree, Learn from MIDI) are in one **Chord tools** menu.
 - GO / **New chords** / **New notes** have clearer names. Hover any control for a short help text.
 - Based on v8.7. It does NOT contain the Session Builder (session.py) from v8.8.
+
+### Build note
+The exe is now built as a folder (`--onedir`, no UPX) to avoid false antivirus alarms. Download the artifact, unzip it, keep the whole `CalmComposer` folder together and run `CalmComposer.exe` inside it.
